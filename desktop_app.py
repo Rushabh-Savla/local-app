@@ -623,10 +623,10 @@ class AnnotationDesktopApp(tk.Tk):
         # Top Bar & Navigation state
         self.top_title_var = tk.StringVar(value="System Overview")
         self.top_subtitle_var = tk.StringVar(value="Workstation health, assigned dataset batches, and recommended operations.")
-        self.connection_pill_var = tk.StringVar(value="⚪ Connecting...")
-        self.nas_pill_var = tk.StringVar(value="⚪ NAS: Checking...")
+        self.connection_pill_var = tk.StringVar(value="○ Connecting...")
+        self.nas_pill_var = tk.StringVar(value="○ NAS: Checking...")
         self.nas_alert_var = tk.StringVar(value="")
-        self.user_badge_var = tk.StringVar(value="👤 Not Logged In")
+        self.user_badge_var = tk.StringVar(value="Not Logged In")
         self.is_nas_connected = True
 
         # Overview KPI metric variables
@@ -716,7 +716,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         tk.Label(
             alert_left,
-            text="⚠️ NAS Storage Disconnected:",
+            text="[!] NAS Storage Disconnected:",
             font=("Helvetica", 10, "bold"),
             fg="#991B1B",
             bg="#FEE2E2",
@@ -813,10 +813,10 @@ class AnnotationDesktopApp(tk.Tk):
         # Navigation Menu List
         self.nav_items: Dict[str, Dict[str, Any]] = {}
         nav_destinations = [
-            ("overview", "⚡", "My Work (Step-by-Step)", "Select project & complete 4-step workflow"),
-            ("projects", "📁", "All Assigned Tasks", "View all assigned projects and batches"),
-            ("logs", "📜", "Activity Logs", "Workstation audit trail"),
-            ("settings", "⚙", "Settings & Config", "Credentials & legacy mode"),
+            ("overview", "▸", "My Work (Step-by-Step)", "Select project & complete 4-step workflow"),
+            ("projects", "▸", "All Assigned Tasks", "View all assigned projects and batches"),
+            ("logs", "▸", "Activity Logs", "Workstation audit trail"),
+            ("settings", "*", "Settings & Config", "Credentials & legacy mode"),
         ]
 
         menu_frame = tk.Frame(self.sidebar, bg=self.C_SIDEBAR_BG)
@@ -877,7 +877,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         avatar = tk.Label(
             user_row,
-            text="👤",
+            text="@",
             font=("Helvetica", 10),
             bg="#1E293B",
             fg="#94A3B8",
@@ -912,7 +912,7 @@ class AnnotationDesktopApp(tk.Tk):
         # Sidebar Logout button
         tk.Button(
             user_card,
-            text="🚪 Log Out",
+            text="Log Out",
             font=("Helvetica", 9),
             bg="#1E293B",
             fg="#F87171",
@@ -968,9 +968,9 @@ class AnnotationDesktopApp(tk.Tk):
 
         self.tab_buttons: Dict[str, tk.Button] = {}
         tab_defs = [
-            ("overview", "⚡ My Work"),
-            ("projects", "📁 Assigned Tasks"),
-            ("logs", "📜 Activity Log"),
+            ("overview", "My Work"),
+            ("projects", "Assigned Tasks"),
+            ("logs", "Activity Log"),
         ]
         for target, label in tab_defs:
             btn = tk.Button(
@@ -1041,7 +1041,7 @@ class AnnotationDesktopApp(tk.Tk):
         # Logout button in top bar
         logout_btn = tk.Button(
             right_box,
-            text="🚪 Log Out",
+            text="Log Out",
             font=self.font_body,
             bg=self.C_APP_BG,
             fg=self.C_DANGER,
@@ -1273,7 +1273,7 @@ class AnnotationDesktopApp(tk.Tk):
         self.login_pass_entry.pack(side="left", fill="x", expand=True)
         self.login_pass_entry.bind("<KeyRelease>", lambda e: self._save_credentials(self.central_user_var.get(), self.central_pass_var.get()))
 
-        self.btn_login_toggle_pass = ttk.Button(pass_row, text="👁 Show", width=7, command=self._toggle_login_pass_visibility)
+        self.btn_login_toggle_pass = ttk.Button(pass_row, text="Show", width=7, command=self._toggle_login_pass_visibility)
         self.btn_login_toggle_pass.pack(side="left", padx=(6, 0))
 
         # Error label
@@ -1293,7 +1293,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         self.btn_login_submit = tk.Button(
             self.login_btn_row,
-            text="🚀 Start Work / Log In",
+            text="Start Work / Log In",
             font=self.font_body_bold,
             bg=self.C_PRIMARY,
             fg="#FFFFFF",
@@ -1315,10 +1315,10 @@ class AnnotationDesktopApp(tk.Tk):
     def _toggle_login_pass_visibility(self) -> None:
         if self.login_pass_entry.cget("show") == "*":
             self.login_pass_entry.configure(show="")
-            self.btn_login_toggle_pass.configure(text="🔒 Hide")
+            self.btn_login_toggle_pass.configure(text="Hide")
         else:
             self.login_pass_entry.configure(show="*")
-            self.btn_login_toggle_pass.configure(text="👁 Show")
+            self.btn_login_toggle_pass.configure(text="Show")
 
     # -------------------------------------------------------------------------
     # 1. SCREEN: SEQUENTIAL ANNOTATION WORKFLOW
@@ -1333,7 +1333,7 @@ class AnnotationDesktopApp(tk.Tk):
         # ---------------------------------------------------------------------
         p_outer, p_inner = self._create_card(
             view,
-            title="📁 Step 1: Select Assigned Project & Batch",
+            title="Step 1: Select Assigned Project & Batch",
             subtitle="Choose the task allocated to your account by your supervisor",
             padx=18,
             pady=12,
@@ -1363,7 +1363,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         ttk.Button(
             sel_row,
-            text="🔄 Check for New Tasks",
+            text="⟳ Check for New Tasks",
             command=self.refresh_assignments,
         ).pack(side="left")
 
@@ -1396,10 +1396,10 @@ class AnnotationDesktopApp(tk.Tk):
 
         self.step_labels = []
         step_items = [
-            ("1. Download", "📥"),
-            ("2. Annotate in Tool", "🎨"),
-            ("3. Submit Work", "🚀"),
-            ("4. Clean & Finish", "🧹"),
+            ("1. Download", "1"),
+            ("2. Annotate in Tool", "2"),
+            ("3. Submit Work", "3"),
+            ("4. Clean & Finish", "4"),
         ]
         for idx, (s_name, s_icon) in enumerate(step_items):
             s_box = tk.Frame(stepper_bar, bg=self.C_APP_BG)
@@ -1510,7 +1510,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         self.btn_secondary_action = tk.Button(
             self.step2_widget_frame,
-            text="🚀 Submit Work Now",
+            text="Submit Work Now",
             font=self.font_body_bold,
             bg=self.C_SUCCESS,
             fg="#FFFFFF",
@@ -1526,7 +1526,7 @@ class AnnotationDesktopApp(tk.Tk):
         # Redownload / Reset Cache Button
         self.btn_reset_cache = tk.Button(
             action_btn_box,
-            text="🔄 Redownload from Scratch",
+            text="⟳ Redownload from Scratch",
             font=self.font_caption,
             bg=self.C_SURFACE_ALT,
             fg=self.C_TEXT_MUTED,
@@ -1571,7 +1571,7 @@ class AnnotationDesktopApp(tk.Tk):
         # ---------------------------------------------------------------------
         log_card_outer, log_card_inner = self._create_card(
             view,
-            title="📋 Workstation Status & Recent Events",
+            title="Workstation Status & Recent Events",
             padx=14,
             pady=8,
         )
@@ -1690,7 +1690,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         ttk.Button(
             dt_row,
-            text="⚡ Work on this in My Work",
+            text="Work on this in My Work",
             style="Primary.TButton",
             command=self._open_selected_project_in_workflow,
         ).pack(side="right")
@@ -1867,8 +1867,8 @@ class AnnotationDesktopApp(tk.Tk):
             activebackground=self.C_CARD_BG,
         ).pack(side="left", padx=(0, 10))
 
-        ttk.Button(actions_box, text="📋 Copy Log", command=self.copy_logs).pack(side="left", padx=(0, 6))
-        ttk.Button(actions_box, text="🗑️ Clear Log", command=self.clear_logs).pack(side="left")
+        ttk.Button(actions_box, text="Copy Log", command=self.copy_logs).pack(side="left", padx=(0, 6))
+        ttk.Button(actions_box, text="Clear Log", command=self.clear_logs).pack(side="left")
 
         # 2. Log Text View
         log_outer, log_inner = self._create_card(view, padx=8, pady=8)
@@ -1900,11 +1900,11 @@ class AnnotationDesktopApp(tk.Tk):
     def central_log(self, text: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         tag = "info"
-        if "✅" in text or "success" in text.lower() or "complete" in text.lower() or "🎉" in text:
+        if "✓" in text or "success" in text.lower() or "complete" in text.lower():
             tag = "success"
-        elif "❌" in text or "fail" in text.lower() or "error" in text.lower():
+        elif "×" in text or "fail" in text.lower() or "error" in text.lower():
             tag = "error"
-        elif "⚠️" in text or "warning" in text.lower():
+        elif "[!]" in text or "warning" in text.lower():
             tag = "warning"
 
         if hasattr(self, "central_log_text") and self.central_log_text.winfo_exists():
@@ -2024,7 +2024,7 @@ class AnnotationDesktopApp(tk.Tk):
         self.central_pass_entry = ttk.Entry(pass_row, textvariable=self.central_pass_var, show="*")
         self.central_pass_entry.grid(row=0, column=0, sticky="ew")
 
-        self.btn_toggle_pass = ttk.Button(pass_row, text="👁 Show", width=8, command=self.toggle_password_visibility)
+        self.btn_toggle_pass = ttk.Button(pass_row, text="Show", width=8, command=self.toggle_password_visibility)
         self.btn_toggle_pass.grid(row=0, column=1, padx=(6, 0))
 
         # Auth Buttons row
@@ -2033,7 +2033,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         self.btn_login = ttk.Button(
             btn_row,
-            text="🔑 Log In & Authenticate",
+            text="Log In & Authenticate",
             style="Primary.TButton",
             command=self.central_login,
         )
@@ -2081,10 +2081,10 @@ class AnnotationDesktopApp(tk.Tk):
         self.password_visible = not self.password_visible
         if self.password_visible:
             self.central_pass_entry.configure(show="")
-            self.btn_toggle_pass.configure(text="🔒 Hide")
+            self.btn_toggle_pass.configure(text="Hide")
         else:
             self.central_pass_entry.configure(show="*")
-            self.btn_toggle_pass.configure(text="👁 Show")
+            self.btn_toggle_pass.configure(text="Show")
 
     def _build_settings_legacy(self, parent: tk.Frame) -> None:
         # Legacy Single-PC Configuration Form
@@ -2176,17 +2176,17 @@ class AnnotationDesktopApp(tk.Tk):
             username = getattr(self.agent, "saved_username", None) or self.central_user_var.get().strip() or "annotator1"
             self.central_user_var.set(username)
             self.is_logged_in = True
-            self.user_badge_var.set(f"👤 {username}")
+            self.user_badge_var.set(f"{username}")
             self.sidebar_user_lbl.configure(text=username)
             self.sidebar_status_lbl.configure(text="● Online", fg="#22C55E")
-            self.connection_pill_var.set(f"🟢 Connected ({username})")
+            self.connection_pill_var.set(f"● Connected ({username})")
             self.switch_view("overview")
             self.refresh_assignments()
             self.central_refresh_status()
             threading.Thread(target=self.check_nas_connection, daemon=True).start()
         else:
             self.is_logged_in = False
-            self.user_badge_var.set("👤 Not Logged In")
+            self.user_badge_var.set("Not Logged In")
             self.switch_view("login")
 
     def central_login(self) -> None:
@@ -2209,7 +2209,7 @@ class AnnotationDesktopApp(tk.Tk):
             self.btn_login.configure(state="disabled")
         self.login_error_var.set("Connecting and authenticating...")
         self.central_auth_status_var.set("Connecting and authenticating...")
-        self.connection_pill_var.set("🟡 Connecting...")
+        self.connection_pill_var.set("● Connecting...")
 
         def run():
             try:
@@ -2218,15 +2218,15 @@ class AnnotationDesktopApp(tk.Tk):
                 self.agent.login(username, password)
                 self._save_credentials(username, password)
                 self.is_logged_in = True
-                self.central_log(f"✅ Successfully logged in as '{username}' to {server_url}")
+                self.central_log(f"✓ Successfully logged in as '{username}' to {server_url}")
 
                 def on_success():
                     self.login_error_var.set("")
-                    self.user_badge_var.set(f"👤 {username}")
+                    self.user_badge_var.set(f"{username}")
                     self.sidebar_user_lbl.configure(text=username)
                     self.sidebar_status_lbl.configure(text="● Online", fg="#22C55E")
-                    self.connection_pill_var.set(f"🟢 Connected ({username})")
-                    self.central_auth_status_var.set(f"🟢 Connected as '{username}' to {server_url}")
+                    self.connection_pill_var.set(f"● Connected ({username})")
+                    self.central_auth_status_var.set(f"● Connected as '{username}' to {server_url}")
                     self.switch_view("overview")
                     self.refresh_assignments()
                     self.central_refresh_status()
@@ -2235,10 +2235,10 @@ class AnnotationDesktopApp(tk.Tk):
                 self.safe_after(0, on_success)
             except Exception as exc:
                 err_msg = str(exc)
-                self.central_log(f"❌ Login failed: {err_msg}")
-                self.safe_after(0, lambda msg=err_msg: self.login_error_var.set(f"❌ Login failed: {msg}"))
-                self.safe_after(0, lambda msg=err_msg: self.central_auth_status_var.set(f"🔴 Login failed: {msg}"))
-                self.safe_after(0, lambda: self.connection_pill_var.set("🔴 Disconnected"))
+                self.central_log(f"× Login failed: {err_msg}")
+                self.safe_after(0, lambda msg=err_msg: self.login_error_var.set(f"× Login failed: {msg}"))
+                self.safe_after(0, lambda msg=err_msg: self.central_auth_status_var.set(f"● Login failed: {msg}"))
+                self.safe_after(0, lambda: self.connection_pill_var.set("● Disconnected"))
             finally:
                 def enable_btn():
                     if hasattr(self, "btn_login_submit"):
@@ -2258,9 +2258,9 @@ class AnnotationDesktopApp(tk.Tk):
         self.selected_assignment = None
         self.assignment_choice_map = {}
         self.assignments_dropdown_var.set("")
-        self.user_badge_var.set("👤 Not Logged In")
-        self.central_auth_status_var.set("⚪ Logged out")
-        self.connection_pill_var.set("⚪ Not Logged In")
+        self.user_badge_var.set("Not Logged In")
+        self.central_auth_status_var.set("○ Logged out")
+        self.connection_pill_var.set("○ Not Logged In")
         self.sidebar_user_lbl.configure(text="Not Logged In")
         self.sidebar_status_lbl.configure(text="○ Offline", fg="#94A3B8")
         self.login_error_var.set("")
@@ -2269,8 +2269,8 @@ class AnnotationDesktopApp(tk.Tk):
 
     def central_refresh_status(self) -> None:
         if not self.agent or not self.agent.client.token:
-            self.central_auth_status_var.set("⚪ Not logged in.")
-            self.connection_pill_var.set("⚪ Not Logged In")
+            self.central_auth_status_var.set("○ Not logged in.")
+            self.connection_pill_var.set("○ Not Logged In")
             self.sidebar_user_lbl.configure(text="Not Logged In")
             self.sidebar_status_lbl.configure(text="○ Offline", fg="#94A3B8")
             self.is_logged_in = False
@@ -2327,8 +2327,8 @@ class AnnotationDesktopApp(tk.Tk):
                 pct = (total_completed / target_count * 100) if target_count > 0 else 0
 
                 def update_ui():
-                    self.central_auth_status_var.set(f"🟢 Connected as '{username}' to {self.agent.server_url}")
-                    self.connection_pill_var.set(f"🟢 Connected ({username})")
+                    self.central_auth_status_var.set(f"● Connected as '{username}' to {self.agent.server_url}")
+                    self.connection_pill_var.set(f"● Connected ({username})")
                     if hasattr(self, "conn_pill"):
                         self.conn_pill.configure(bg=self.C_SUCCESS_LIGHT, fg=self.C_SUCCESS_TEXT)
                     self.sidebar_user_lbl.configure(text=username)
@@ -2355,8 +2355,8 @@ class AnnotationDesktopApp(tk.Tk):
                 self.safe_after(0, update_ui)
             except Exception as exc:
                 err_msg = str(exc)
-                self.safe_after(0, lambda msg=err_msg: self.central_auth_status_var.set(f"🟡 Connection issue: {msg}"))
-                self.safe_after(0, lambda: self.connection_pill_var.set("🟡 Offline / Reconnecting"))
+                self.safe_after(0, lambda msg=err_msg: self.central_auth_status_var.set(f"● Connection issue: {msg}"))
+                self.safe_after(0, lambda: self.connection_pill_var.set("● Offline / Reconnecting"))
                 if hasattr(self, "conn_pill"):
                     self.safe_after(0, lambda: self.conn_pill.configure(bg=self.C_WARNING_LIGHT, fg=self.C_WARNING_TEXT))
 
@@ -2374,7 +2374,7 @@ class AnnotationDesktopApp(tk.Tk):
 
             def update_ui():
                 if connected:
-                    self.nas_pill_var.set("🟢 NAS: Connected")
+                    self.nas_pill_var.set("● NAS: Connected")
                     if hasattr(self, "nas_pill"):
                         self.nas_pill.configure(
                             fg=self.C_SUCCESS_TEXT,
@@ -2383,7 +2383,7 @@ class AnnotationDesktopApp(tk.Tk):
                     if hasattr(self, "nas_alert_frame") and self.nas_alert_frame.winfo_ismapped():
                         self.nas_alert_frame.pack_forget()
                 else:
-                    self.nas_pill_var.set("🔴 NAS: Disconnected")
+                    self.nas_pill_var.set("● NAS: Disconnected")
                     if hasattr(self, "nas_pill"):
                         self.nas_pill.configure(
                             fg=self.C_DANGER,
@@ -2403,7 +2403,7 @@ class AnnotationDesktopApp(tk.Tk):
         except Exception as exc:
             self.is_nas_connected = False
             def update_err():
-                self.nas_pill_var.set("🔴 NAS: Unreachable")
+                self.nas_pill_var.set("● NAS: Unreachable")
                 if hasattr(self, "nas_pill"):
                     self.nas_pill.configure(
                         fg=self.C_DANGER,
@@ -2462,8 +2462,8 @@ class AnnotationDesktopApp(tk.Tk):
             self.btn_main_action.configure(command=self.refresh_assignments, state="normal", bg=self.C_WARNING)
             if self.__dict__.get("action_card_outer") is not None:
                 self.action_card_outer.configure(highlightbackground=self.C_WARNING)
-            self.wf_fetch_status_var.set("⏳ Staging on NAS in progress...")
-            self.step_labels[0].configure(text="⏳ 1. Staging...", fg="#FFFFFF", bg=self.C_WARNING)
+            self.wf_fetch_status_var.set("Staging on NAS in progress...")
+            self.step_labels[0].configure(text="1. Staging...", fg="#FFFFFF", bg=self.C_WARNING)
             self.current_workflow_step = 1
             return
 
@@ -2480,11 +2480,11 @@ class AnnotationDesktopApp(tk.Tk):
                 if self.__dict__.get("action_card_outer") is not None:
                     self.action_card_outer.configure(highlightbackground=self.C_SUCCESS)
                 self.hero_tag_var.set("ALL BATCHES COMPLETE — 100% DONE")
-                self.wf_next_title_var.set(f"🎉 Assignment #{aid} 100% Finished ({count}/{count} Completed)")
+                self.wf_next_title_var.set(f"Assignment #{aid} 100% Finished ({count}/{count} Completed)")
                 self.wf_next_desc_var.set(f"All {count} images in this assignment are fully completed, verified, and saved to NAS! You can choose another assignment above.")
                 self.wf_next_action_btn_text.set("✓ All Batches Finished")
                 self.btn_main_action.configure(state="disabled", bg=self.C_SUCCESS)
-                self.wf_fetch_status_var.set(f"🎉 All {count} images in this assignment are complete!")
+                self.wf_fetch_status_var.set(f"All {count} images in this assignment are complete!")
                 return
 
             elif submitted_in_db > 0 and submitted_in_db < count:
@@ -2502,9 +2502,9 @@ class AnnotationDesktopApp(tk.Tk):
                 self.hero_tag_var.set("STEP 1 OF 4 — DOWNLOAD NEXT BATCH")
                 self.wf_next_title_var.set(f"Step 1: Download Next Batch ({next_batch_size} of {rem_in_assign} Remaining)")
                 self.wf_next_desc_var.set(f"You completed {submitted_in_db} / {count} images so far! Click below to download the next batch of {next_batch_size} images to your computer.")
-                self.wf_next_action_btn_text.set(f"📥 1. Download Next Batch ({next_batch_size})")
+                self.wf_next_action_btn_text.set(f"1. Download Next Batch ({next_batch_size})")
                 self.btn_main_action.configure(command=self.central_fetch, state="normal", bg=self.C_PRIMARY)
-                self.wf_fetch_status_var.set(f"⏳ Ready to download next {next_batch_size} images ({submitted_in_db}/{count} completed)")
+                self.wf_fetch_status_var.set(f"Ready to download next {next_batch_size} images ({submitted_in_db}/{count} completed)")
                 return
 
             else:
@@ -2521,9 +2521,9 @@ class AnnotationDesktopApp(tk.Tk):
                 self.hero_tag_var.set("STEP 1 OF 4 — START HERE")
                 self.wf_next_title_var.set(f"Step 1: Download Assigned Images ({first_batch_size} of {count} Allocated)")
                 self.wf_next_desc_var.set("Click the button below to download your assigned images from NAS storage directly to your computer's SSD.")
-                self.wf_next_action_btn_text.set(f"📥 1. Download Assigned Images ({first_batch_size})")
+                self.wf_next_action_btn_text.set(f"1. Download Assigned Images ({first_batch_size})")
                 self.btn_main_action.configure(command=self.central_fetch, state="normal", bg=self.C_PRIMARY)
-                self.wf_fetch_status_var.set(f"⏳ Ready to download {first_batch_size} images from NAS")
+                self.wf_fetch_status_var.set(f"Ready to download {first_batch_size} images from NAS")
                 return
 
         elif total_jsons < total_imgs:
@@ -2537,15 +2537,15 @@ class AnnotationDesktopApp(tk.Tk):
                 self.action_card_outer.configure(highlightbackground=self.C_PRIMARY)
             self.hero_tag_var.set("STEP 2 OF 4 — DRAW LABELS IN XANYLABELING")
             self.wf_next_title_var.set(f"Step 2: Label in XAnyLabeling ({total_jsons}/{total_imgs} Labeled — {pct:.0f}%)")
-            self.wf_next_desc_var.set("Click '🎨 2. Open XAnyLabeling Tool' to launch the annotation software. Draw labels and press Ctrl+S in the tool to save. Progress auto-detects in real-time.")
-            self.wf_next_action_btn_text.set("🎨 2. Open XAnyLabeling Tool")
+            self.wf_next_desc_var.set("Click '2. Open XAnyLabeling Tool' to launch the annotation software. Draw labels and press Ctrl+S in the tool to save. Progress auto-detects in real-time.")
+            self.wf_next_action_btn_text.set("2. Open XAnyLabeling Tool")
             self.btn_main_action.configure(command=self.central_launch_xany, state="normal", bg=self.C_PRIMARY)
 
             if self.__dict__.get("step2_widget_frame") is not None:
                 self.step2_widget_frame.pack(side="left")
 
             rem = total_imgs - total_jsons
-            self.wf_fetch_status_var.set(f"🎨 {total_jsons} / {total_imgs} images labeled ({rem} remaining in current batch)")
+            self.wf_fetch_status_var.set(f"{total_jsons} / {total_imgs} images labeled ({rem} remaining in current batch)")
 
         elif not is_synced:
             # Step 3: Submit Work
@@ -2557,11 +2557,11 @@ class AnnotationDesktopApp(tk.Tk):
             if self.__dict__.get("action_card_outer") is not None:
                 self.action_card_outer.configure(highlightbackground=self.C_SUCCESS)
             self.hero_tag_var.set("STEP 3 OF 4 — SUBMIT WORK TO SERVER & NAS")
-            self.wf_next_title_var.set(f"🎉 Step 3: All Images Labeled! Submit Work ({total_jsons} Ready)")
+            self.wf_next_title_var.set(f"Step 3: All Images Labeled! Submit Work ({total_jsons} Ready)")
             self.wf_next_desc_var.set("All images in this batch are labeled. Click below to validate, create local backups, and save your annotations to the server and NAS.")
-            self.wf_next_action_btn_text.set("🚀 3. Submit Work to Server & NAS")
+            self.wf_next_action_btn_text.set("3. Submit Work to Server & NAS")
             self.btn_main_action.configure(command=self.central_sync, state="normal", bg=self.C_SUCCESS)
-            self.wf_fetch_status_var.set(f"🚀 Ready to submit {total_jsons} completed annotations")
+            self.wf_fetch_status_var.set(f"Ready to submit {total_jsons} completed annotations")
 
         else:
             # Step 4: Clean Workspace & Finish
@@ -2576,9 +2576,9 @@ class AnnotationDesktopApp(tk.Tk):
             self.hero_tag_var.set("STEP 4 OF 4 — BATCH COMPLETE & VERIFIED")
             self.wf_next_title_var.set("Step 4: Clean Workspace & Finish Assignment")
             self.wf_next_desc_var.set("Your annotations are safely submitted and verified on the server! Click below to remove local images from your computer and choose your next task.")
-            self.wf_next_action_btn_text.set("🧹 4. Finish Assignment & Clean Workspace")
+            self.wf_next_action_btn_text.set("4. Finish Assignment & Clean Workspace")
             self.btn_main_action.configure(command=self.central_clean, state="normal", bg=self.C_WARNING)
-            self.wf_fetch_status_var.set("✅ Submitted & verified on NAS. Click above to clean up.")
+            self.wf_fetch_status_var.set("✓ Submitted & verified on NAS. Click above to clean up.")
 
     def _start_workspace_watcher(self) -> None:
         """Lightweight live watcher that auto-detects annotations saved in XAnyLabeling in real time."""
@@ -2650,14 +2650,14 @@ class AnnotationDesktopApp(tk.Tk):
         aid = active["id"]
         total_alloc = active.get("allocated_count", active.get("requested_count", 0))
         if hasattr(self, "btn_wf_fetch"):
-            self.btn_wf_fetch.configure(state="disabled", text="⏳ Downloading...")
-        self.wf_fetch_status_var.set(f"⏳ Downloading assigned images (0 / {total_alloc})...")
-        self.central_log(f"📥 Downloading single batch of {total_alloc} images for assignment #{aid}...")
+            self.btn_wf_fetch.configure(state="disabled", text="Downloading...")
+        self.wf_fetch_status_var.set(f"Downloading assigned images (0 / {total_alloc})...")
+        self.central_log(f"Downloading single batch of {total_alloc} images for assignment #{aid}...")
 
         def on_progress(done: int, total: int):
             pct = (done / total * 100) if total > 0 else 0
             def update_prog():
-                self.wf_fetch_status_var.set(f"⏳ Downloading: {done} / {total} images ({pct:.0f}%)...")
+                self.wf_fetch_status_var.set(f"Downloading: {done} / {total} images ({pct:.0f}%)...")
                 if hasattr(self, "wf_progress_bar"):
                     self.wf_progress_bar.configure(value=pct)
             self.safe_after(0, update_prog)
@@ -2679,11 +2679,11 @@ class AnnotationDesktopApp(tk.Tk):
                 self.safe_after(0, on_done)
             except Exception as exc:
                 err_msg = str(exc)
-                self.central_log(f"❌ Download failed: {err_msg}")
+                self.central_log(f"× Download failed: {err_msg}")
                 self.safe_after(0, lambda msg=err_msg: messagebox.showerror("Download Failed", msg))
             finally:
                 if hasattr(self, "btn_wf_fetch"):
-                    self.safe_after(0, lambda: self.btn_wf_fetch.configure(state="normal", text="📥 1. Download Assigned Images"))
+                    self.safe_after(0, lambda: self.btn_wf_fetch.configure(state="normal", text="1. Download Assigned Images"))
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -2693,7 +2693,7 @@ class AnnotationDesktopApp(tk.Tk):
         curr_dir = Path(self.agent.current_dir)
         curr_dir.mkdir(parents=True, exist_ok=True)
 
-        self.central_log(f"🎨 Opening XAnyLabeling on workspace: {curr_dir}")
+        self.central_log(f"Opening XAnyLabeling on workspace: {curr_dir}")
         proc = self.agent.launch_xanylabeling()
         if proc:
             self.central_log(f"XAnyLabeling running (PID: {proc.pid}). Annotate images and press Ctrl+S to save.")
@@ -2713,7 +2713,7 @@ class AnnotationDesktopApp(tk.Tk):
             )
 
     def _on_xanylabeling_closed(self) -> None:
-        self.central_log("ℹ️ XAnyLabeling was closed. Refreshing local annotations...")
+        self.central_log("[i] XAnyLabeling was closed. Refreshing local annotations...")
         self.central_refresh_status()
 
         if not self.agent:
@@ -2721,7 +2721,7 @@ class AnnotationDesktopApp(tk.Tk):
         curr_dir = Path(self.agent.current_dir)
         jsons = [f for f in curr_dir.rglob("*.json") if f.is_file()]
         if jsons:
-            self.central_log(f"✅ Found {len(jsons)} saved annotation(s). Ready to sync with server.")
+            self.central_log(f"✓ Found {len(jsons)} saved annotation(s). Ready to sync with server.")
             sync_now = messagebox.askyesno(
                 "Sync Annotations to Web & NAS",
                 f"Annotation session finished!\n\n"
@@ -2808,7 +2808,7 @@ class AnnotationDesktopApp(tk.Tk):
         hdr.pack(fill="x")
         tk.Label(
             hdr,
-            text="🚀 Submit Work & Batch Status",
+            text="Submit Work & Batch Status",
             font=self.font_title,
             fg=self.C_TEXT_PRIMARY,
             bg=self.C_APP_BG,
@@ -2865,7 +2865,7 @@ class AnnotationDesktopApp(tk.Tk):
             opt_a_card,
             variable=mode_var,
             value="partial",
-            text=" 💾 Save Partial Progress (I will continue labeling later)",
+            text=" Save Partial Progress (I will continue labeling later)",
             font=self.font_body_bold,
             fg=self.C_TEXT_PRIMARY,
             bg="#FFFFFF",
@@ -2899,7 +2899,7 @@ class AnnotationDesktopApp(tk.Tk):
             opt_b_card,
             variable=mode_var,
             value="background",
-            text=f" 🏁 Mark Batch Complete (Remaining {unannotated} are Background)",
+            text=f" Mark Batch Complete (Remaining {unannotated} are Background)",
             font=self.font_body_bold,
             fg=self.C_TEXT_PRIMARY,
             bg="#FFFFFF",
@@ -2988,7 +2988,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         btn_submit = tk.Button(
             btn_row,
-            text="🚀 Submit to Server & NAS",
+            text="Submit to Server & NAS",
             font=self.font_body_bold,
             bg=self.C_PRIMARY,
             fg="#FFFFFF",
@@ -3010,13 +3010,13 @@ class AnnotationDesktopApp(tk.Tk):
         is_full_batch: bool = False,
     ) -> None:
         if hasattr(self, "btn_wf_sync"):
-            self.btn_wf_sync.configure(state="disabled", text="⏳ Submitting...")
+            self.btn_wf_sync.configure(state="disabled", text="Submitting...")
         if hasattr(self, "btn_secondary_action"):
-            self.btn_secondary_action.configure(state="disabled", text="⏳ Submitting...")
+            self.btn_secondary_action.configure(state="disabled", text="Submitting...")
         if hasattr(self, "btn_main_action"):
-            self.btn_main_action.configure(state="disabled", text="⏳ Submitting...")
+            self.btn_main_action.configure(state="disabled", text="Submitting...")
 
-        self.central_log(f"🚀 Submitting annotations for assignment #{aid} to Server & NAS...")
+        self.central_log(f"Submitting annotations for assignment #{aid} to Server & NAS...")
 
         def run():
             try:
@@ -3033,20 +3033,20 @@ class AnnotationDesktopApp(tk.Tk):
 
                 if errors == 0:
                     self.last_sync_success = True
-                    self.central_log(f"🎉 Sync Complete! Submitted: {submitted}, Background: {background}")
+                    self.central_log(f"Sync Complete! Submitted: {submitted}, Background: {background}")
 
                     if batch_completed:
                         # Notify server that annotator submitted for completion review
                         try:
                             self.agent.client.submit_completion(aid)
-                            self.central_log(f"📋 Submitted Assignment #{aid} to Master for completion approval.")
+                            self.central_log(f"Submitted Assignment #{aid} to Master for completion approval.")
                         except Exception as e:
                             logger.warning(f"Could not submit completion notification: {e}")
 
                         # Clean local workspace files to prepare for next batch
                         # Note: clear_cache=False preserves local database record that these items are SUBMITTED
                         cleaned = self.agent.clean_workspace(aid, clear_cache=False)
-                        self.central_log(f"🧹 Cleaned {cleaned} local files. Ready for next batch.")
+                        self.central_log(f"Cleaned {cleaned} local files. Ready for next batch.")
                         self.safe_after(0, self.central_refresh_status)
                         self.safe_after(0, self.refresh_assignments)
 
@@ -3054,7 +3054,7 @@ class AnnotationDesktopApp(tk.Tk):
                             0,
                             lambda: messagebox.showinfo(
                                 "Batch Completed Successfully",
-                                f"🎉 Batch Finished & Verified!\n\n"
+                                f"Batch Finished & Verified!\n\n"
                                 f"• Object Annotations Uploaded: {submitted}\n"
                                 f"• Background Images Declared: {background}\n"
                                 f"• Total Batch Completed: {submitted + background}\n\n"
@@ -3072,7 +3072,7 @@ class AnnotationDesktopApp(tk.Tk):
                             0,
                             lambda: messagebox.showinfo(
                                 "Progress Saved",
-                                f"🎉 Partial Progress Saved!\n\n"
+                                f"Partial Progress Saved!\n\n"
                                 f"• Uploaded & Verified: {submitted} annotation(s)\n\n"
                                 f"Your work is safely saved on the Central Server and synced to NAS.\n"
                                 f"The remaining unannotated images stay on your computer so you can continue labeling.\n\n"
@@ -3080,7 +3080,7 @@ class AnnotationDesktopApp(tk.Tk):
                             ),
                         )
                 else:
-                    self.central_log(f"⚠️ Submission finished with {errors} error(s). {submitted} succeeded.")
+                    self.central_log(f"[!] Submission finished with {errors} error(s). {submitted} succeeded.")
                     self.safe_after(0, self.central_refresh_status)
                     self.safe_after(
                         0,
@@ -3093,13 +3093,13 @@ class AnnotationDesktopApp(tk.Tk):
 
             except Exception as exc:
                 err_msg = str(exc)
-                self.central_log(f"❌ Submission failed: {err_msg}")
+                self.central_log(f"× Submission failed: {err_msg}")
                 self.safe_after(0, lambda msg=err_msg: messagebox.showerror("Submission Failed", msg))
             finally:
                 if hasattr(self, "btn_wf_sync"):
-                    self.safe_after(0, lambda: self.btn_wf_sync.configure(state="normal", text="🚀 3. Submit Work to Server"))
+                    self.safe_after(0, lambda: self.btn_wf_sync.configure(state="normal", text="3. Submit Work to Server"))
                 if hasattr(self, "btn_secondary_action"):
-                    self.safe_after(0, lambda: self.btn_secondary_action.configure(state="normal", text="🚀 Submit Work Now"))
+                    self.safe_after(0, lambda: self.btn_secondary_action.configure(state="normal", text="Submit Work Now"))
                 if hasattr(self, "btn_main_action"):
                     self.safe_after(0, self.central_refresh_status)
 
@@ -3126,7 +3126,7 @@ class AnnotationDesktopApp(tk.Tk):
         if hasattr(self, "wf_progress_bar"):
             self.wf_progress_bar.configure(value=0)
         self.wf_fetch_status_var.set("Ready to download from scratch (0 downloaded).")
-        self.central_log(f"🧹 Local cache reset. Removed {count} local files and cleared download records for assignment #{aid if aid else 'all'}.")
+        self.central_log(f"Local cache reset. Removed {count} local files and cleared download records for assignment #{aid if aid else 'all'}.")
         self.central_refresh_status()
         self.refresh_assignments()
         messagebox.showinfo("Cache Reset", "Local cache and downloaded images cleared! Click 'Download Assigned Images' to download from the beginning.")
@@ -3146,7 +3146,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         count = self.agent.clean_workspace(aid)
         self.last_sync_success = False
-        self.central_log(f"🧹 Workspace cleaned. Removed {count} local files and reset cache.")
+        self.central_log(f"Workspace cleaned. Removed {count} local files and reset cache.")
         self.central_refresh_status()
         self.refresh_assignments()
         messagebox.showinfo("Workspace Cleaned", "Local workspace cleared successfully! You can now select your next assignment.")
