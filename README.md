@@ -209,6 +209,18 @@ This keeps the project portable across different laptops and PCs while remaining
 
 Install X-AnyLabeling and make `xanylabeling` available on your `PATH`. For a separate environment, set `XANYLABELING` in `.env` to the full path of its executable. The checkpoint shortcut has been verified with X-AnyLabeling 4.3.4.
 
+### Show the green crosshair on a new workstation
+
+1. Open your assignment in the Local App and launch X-AnyLabeling from the assignment workflow.
+2. In X-AnyLabeling, open **Settings → Canvas → Interaction → Crosshair**.
+3. Enable **Show Crosshair**, set **Crosshair Color** to `#00FF00`, and apply the settings. Move your cursor over the image to see the green guides.
+
+X-AnyLabeling saves this preference on each workstation. Repeat these steps on each PC that needs the guides.
+
+### Mark an image as passed
+
+Open an image, save its labels, then select **Passed** under **Status**. The status dot beside its filename turns green. Freshly downloaded labels start as **Pending**. To mark the current image and earlier eligible images in the batch, press **Ctrl+Alt+K** after launching the Python installation of X-AnyLabeling from the Local App.
+
 ## Annotation Activity
 
 Open **Annotation Activity** from the desktop sidebar to see per-image JSON versions, review status, the re-annotation queue, and pending synchronization. Sync and reviewer re-annotation require the companion Web App API and database migration. See the [integration and verification guide](docs/annotation-activity.md) for setup, the event format, and screenshots.
