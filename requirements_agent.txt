@@ -1,4 +1,3 @@
-# Lightweight Client Dependencies for Annotator Workstations
-# Only HTTP client is required. No PostgreSQL, Docker, or server libraries needed.
+# Lightweight client dependencies for annotator workstations.
 httpx>=0.27.0
-
+watchdog>=4.0

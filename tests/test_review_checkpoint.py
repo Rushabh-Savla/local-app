@@ -1,0 +1,109 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from annotator_agent.xany_checkpoint import passed_prefix, read_sidecar
+
+
+class CheckpointTest(unittest.TestCase):
+    def test_checkpoint_preserves_failed_unchanged_and_outside_range(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            order = [workspace / f"frame_{index:02d}.jpg" for index in range(1, 56)]
+            sidecars = {image: image.with_suffix(".json") for image in order}
+            for image, sidecar in sidecars.items():
+                sidecar.write_text(json.dumps({
+                    "imagePath": image.name,
+                    "shapes": [{"label": "car", "points": [[0, 0], [10, 10]]}],
+                    "metadata": {"keep": True},
+                    "checked": False,
+                }), encoding="utf-8")
+            failed = sidecars[order[11]]
+            failed.write_text(json.dumps({**read_sidecar(failed), "checked": "failed"}), encoding="utf-8")
+            before = failed.read_bytes()
+            sidecars[order[12]].unlink()
+            sidecars[order[13]].write_text("{}", encoding="utf-8")
+
+            marked, skipped = passed_prefix(order, order[49], sidecars)
+            self.assertEqual(46, len(marked))
+            self.assertEqual(3, skipped)
+            self.assertEqual(before, failed.read_bytes())
+            self.assertFalse(read_sidecar(sidecars[order[49]])["checked"])
+            self.assertFalse(read_sidecar(sidecars[order[50]])["checked"])
+            for image in marked:
+                data = read_sidecar(sidecars[image])
+                self.assertTrue(data["checked"])
+                self.assertEqual({"keep": True}, data["metadata"])
+                self.assertEqual("car", data["shapes"][0]["label"])
+
+            self.assertEqual(([], 3), passed_prefix(order, order[49], sidecars))
+
+    def test_assignment_launch_and_legacy_cache_without_preexisting_labels(self):
+        from subprocess import Popen
+        from unittest.mock import patch
+
+        from annotator_agent.agent import AnnotatorAgent
+        from annotator_agent.xany_checkpoint import checkpoint_items
+
+        with tempfile.TemporaryDirectory() as directory:
+            agent = AnnotatorAgent(server_url="http://127.0.0.1:9", local_root=directory)
+            self.addCleanup(agent.client._client.close)
+            agent.client.token = "fixture"
+            agent._save_token("fixture", "annotator")
+            scope = agent.activity_scope
+            workspace = agent.workspace_for(52)
+            workspace.mkdir(parents=True)
+            image = workspace / "frame.jpg"
+            image.touch()
+            manifest = {
+                "assignment_id": 52, "catalog_version": "fixture", "lease_generation": 1, "total_count": 1,
+                "items": [{"file_id": 123, "relative_path": "frame.jpg", "ordinal": 1, "size": 0}],
+            }
+            agent.cache.save_manifest(manifest)
+            agent.review.capture_baselines(scope, 52, [(manifest["items"][0], image, image.with_suffix(".json"))])
+            self.assertFalse(agent.review.has_existing_labels(scope, 52))
+            self.assertEqual([], agent.activity.items(scope, 52))
+            self.assertEqual([(123, "frame.jpg")], [
+                tuple(item) for item in checkpoint_items(agent.cache.db_path, scope, 52)
+            ])
+            self.assertEqual([], checkpoint_items(agent.cache.db_path, "different-account", 52))
+
+            launcher = Path(directory) / "xanylabeling"
+            launcher.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            with patch.object(agent, "find_xanylabeling", return_value=str(launcher)), patch(
+                "annotator_agent.agent.subprocess.Popen", spec=Popen,
+            ) as launch:
+                agent.launch_xanylabeling(52)
+            command = launch.call_args.args[0]
+            self.assertTrue(any(argument.endswith("xany_checkpoint.py") for argument in command))
+            self.assertEqual("52", command[command.index("--assignment") + 1])
+
+    def test_manifest_with_null_project_id_uses_assignment_dataset(self):
+        import base64
+        from unittest.mock import patch
+
+        from annotator_agent.agent import AnnotatorAgent
+
+        with tempfile.TemporaryDirectory() as directory:
+            agent = AnnotatorAgent(server_url="http://127.0.0.1:9", local_root=directory)
+            self.addCleanup(agent.client._client.close)
+            claims = base64.urlsafe_b64encode(b'{"uid":10}').decode()
+            token = f"fixture.{claims}.fixture"
+            agent.client.token = token
+            agent._save_token(token, "annotator")
+            scope = agent.activity_scope
+
+            manifest = {
+                "assignment_id": 52, "project_id": None, "annotator_id": 10,
+                "lease_generation": 1, "total_count": 1,
+                "items": [{"file_id": 123, "relative_path": "frame.jpg"}],
+            }
+            with patch.object(agent.client, "get_my_assignments", return_value=[
+                {"id": 52, "dataset_id": 456, "annotator_id": 10, "status": "IN_PROGRESS"},
+            ]):
+                agent._register_manifest(manifest, scope)
+
+            assignment, = agent.activity.assignments(scope)
+            self.assertEqual(456, assignment["project_id"])
+            self.assertEqual([123], [item["file_id"] for item in agent.activity.items(scope, 52)])

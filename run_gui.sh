@@ -38,10 +38,10 @@ elif [ -n "${VIRTUAL_ENV:-}" ] && [ -f "$VIRTUAL_ENV/bin/python3" ]; then
     PYTHON_BIN="$VIRTUAL_ENV/bin/python3"
 fi
 
-# Ensure requirements if venv exists but httpx missing
+# Ensure requirements if venv exists but client dependencies are missing
 if [ -f "$SCRIPT_DIR/requirements_agent.txt" ]; then
-    if ! "$PYTHON_BIN" -c "import httpx" 2>/dev/null; then
-        echo "Installing missing client dependencies (httpx)..."
+    if ! "$PYTHON_BIN" -c "import httpx, watchdog" 2>/dev/null; then
+        echo "Installing missing client dependencies..."
         "$PYTHON_BIN" -m pip install -r "$SCRIPT_DIR/requirements_agent.txt" --quiet || true
     fi
 fi

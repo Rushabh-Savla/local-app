@@ -1,5 +1,6 @@
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 
@@ -24,7 +25,7 @@ class LocalAgentCache:
         return conn
 
     def _init_db(self):
-        with self._get_connection() as conn:
+        with closing(self._get_connection()) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS cached_manifests (
                     assignment_id INTEGER PRIMARY KEY,
@@ -61,21 +62,25 @@ class LocalAgentCache:
             conn.commit()
 
     def save_manifest(self, manifest: Dict[str, Any]):
+        self._init_db()
         now = int(time.time())
-        with self._get_connection() as conn:
+        with closing(self._get_connection()) as conn, conn:
             conn.execute(
                 "INSERT OR REPLACE INTO cached_manifests(assignment_id, catalog_version, lease_generation, total_count, cached_at) VALUES(?,?,?,?,?)",
                 (manifest["assignment_id"], manifest["catalog_version"], manifest["lease_generation"], manifest["total_count"], now),
             )
             for item in manifest.get("items", []):
                 conn.execute(
-                    "INSERT OR REPLACE INTO local_items(assignment_id, file_id, ordinal, relative_path, size, local_state) VALUES(?,?,?,?,?,COALESCE((SELECT local_state FROM local_items WHERE assignment_id=? AND file_id=?),'PENDING'))",
-                    (manifest["assignment_id"], item["file_id"], item["ordinal"], item["relative_path"], item["size"], manifest["assignment_id"], item["file_id"]),
+                    """INSERT INTO local_items(assignment_id, file_id, ordinal, relative_path, size)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(assignment_id, file_id) DO UPDATE SET
+                           ordinal=excluded.ordinal, relative_path=excluded.relative_path, size=excluded.size""",
+                    (manifest["assignment_id"], item["file_id"], item["ordinal"], item["relative_path"], item["size"]),
                 )
             conn.commit()
 
     def mark_downloaded(self, assignment_id: int, file_id: int, local_hash: str):
-        with self._get_connection() as conn:
+        with closing(self._get_connection()) as conn, conn:
             conn.execute(
                 "UPDATE local_items SET local_state='DOWNLOADED', local_hash=? WHERE assignment_id=? AND file_id=?",
                 (local_hash, assignment_id, file_id),
@@ -83,7 +88,7 @@ class LocalAgentCache:
             conn.commit()
 
     def mark_annotated(self, assignment_id: int, file_id: int):
-        with self._get_connection() as conn:
+        with closing(self._get_connection()) as conn, conn:
             conn.execute(
                 "UPDATE local_items SET local_state='ANNOTATED' WHERE assignment_id=? AND file_id=?",
                 (assignment_id, file_id),
@@ -92,7 +97,7 @@ class LocalAgentCache:
 
     def mark_submitted(self, assignment_id: int, file_id: int):
         now = int(time.time())
-        with self._get_connection() as conn:
+        with closing(self._get_connection()) as conn, conn:
             conn.execute(
                 "UPDATE local_items SET local_state='SUBMITTED', submitted_at=? WHERE assignment_id=? AND file_id=?",
                 (now, assignment_id, file_id),
@@ -100,7 +105,7 @@ class LocalAgentCache:
             conn.commit()
 
     def get_pending_download_items(self, assignment_id: int, limit: Optional[int] = None) -> List[Dict[str, Any]]:
-        with self._get_connection() as conn:
+        with closing(self._get_connection()) as conn, conn:
             if limit is not None and limit > 0:
                 cursor = conn.execute(
                     "SELECT file_id, ordinal, relative_path, size FROM local_items WHERE assignment_id=? AND local_state='PENDING' ORDER BY ordinal ASC LIMIT ?",
@@ -117,7 +122,7 @@ class LocalAgentCache:
             ]
 
     def get_assignment_status_summary(self, assignment_id: int) -> Dict[str, int]:
-        with self._get_connection() as conn:
+        with closing(self._get_connection()) as conn, conn:
             cursor = conn.execute(
                 "SELECT local_state, COUNT(*) FROM local_items WHERE assignment_id=? GROUP BY local_state",
                 (assignment_id,),
@@ -126,7 +131,7 @@ class LocalAgentCache:
 
     def clear_local_cache(self, assignment_id: Optional[int] = None) -> None:
         """Clear local database records of downloaded/cached images so user can re-download from scratch."""
-        with self._get_connection() as conn:
+        with closing(self._get_connection()) as conn, conn:
             if assignment_id is not None:
                 conn.execute("DELETE FROM local_items WHERE assignment_id=?", (assignment_id,))
                 conn.execute("DELETE FROM cached_manifests WHERE assignment_id=?", (assignment_id,))

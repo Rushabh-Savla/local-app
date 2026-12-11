@@ -31,16 +31,24 @@ from typing import Dict, Iterable, List, Tuple, Optional, Any
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from annotator_agent.activity import REWORK_WORKFLOWS, mapped_images
+from annotator_agent.review import ACCEPTED
+from annotator_agent.activity_view import AnnotationActivityView
+
 # Optional import of centralized annotator agent
 try:
     from annotator_agent.agent import AnnotatorAgent
+    from annotator_agent.nas_status import CentralNasStatusService, NasStatusSnapshot
 except ImportError:
     # If launched outside pythonpath, add project root
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from annotator_agent.agent import AnnotatorAgent
+        from annotator_agent.nas_status import CentralNasStatusService, NasStatusSnapshot
     except Exception:
         AnnotatorAgent = None
+        CentralNasStatusService = None
+        NasStatusSnapshot = None
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -262,13 +270,57 @@ def save_config(path: Path | str, values: Dict[str, str]) -> None:
     os.replace(temp_path, target)
 
 
+def _resolve_xanylabeling_targets(working_dir: str) -> Tuple[str, str]:
+    """Ensure downloaded JSON annotations sit next to their images and return (filename_target, output_dir)."""
+    base = Path(working_dir)
+    if not base.exists():
+        return working_dir, working_dir
+    img_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+    all_files = [f for f in base.rglob("*") if f.is_file()]
+    image_files = sorted(f for f in all_files if f.suffix.lower() in img_exts)
+    json_by_stem: Dict[str, Path] = {}
+    for f in sorted(all_files):
+        if f.suffix.lower() == ".json":
+            json_by_stem.setdefault(f.stem.lower(), f)
+
+    for img_path in image_files:
+        expected_json = img_path.with_suffix(".json")
+        src_json = expected_json if expected_json.is_file() else json_by_stem.get(img_path.stem.lower())
+        if not src_json or not src_json.is_file():
+            continue
+        if src_json != expected_json and not expected_json.exists():
+            try:
+                shutil.move(str(src_json), str(expected_json))
+                src_json = expected_json
+            except Exception:
+                pass
+        try:
+            data = json.loads(src_json.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("imagePath") != img_path.name:
+                data["imagePath"] = img_path.name
+                tmp_path = src_json.with_suffix(".json.tmp")
+                tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                os.replace(tmp_path, src_json)
+        except Exception:
+            pass
+
+    if image_files:
+        image_dir = image_files[0].parent
+        return str(image_dir), str(image_dir)
+    return working_dir, working_dir
+
+
 def build_xanylabeling_command(xany_cmd: str, working_dir: str, launch_script: str) -> List[str]:
     """Build a bash command that activates the environment and launches XAnyLabeling from the batch directory."""
+    filename_target, output_dir = _resolve_xanylabeling_targets(working_dir)
     activation = (launch_script or "").strip()
-    command = f"cd '{working_dir}'"
+    command = f"cd '{output_dir}'"
     if activation:
         command += f" && {activation}"
-    command += f" && QT_OPENGL=software {xany_cmd} --qt-platform xcb"
+    command += (
+        f" && QT_OPENGL=software {xany_cmd}"
+        f" --filename '{filename_target}' --output '{output_dir}' --qt-platform xcb"
+    )
     return ["bash", "-lc", command]
 
 
@@ -340,7 +392,7 @@ def build_xanylabeling_launch_script() -> str:
 class AnnotationDesktopApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("NAS Dataset Annotation Workstation")
+        self.title("Data Nexus – Annotation Workstation")
         self.geometry("1180x820")
         self.minsize(980, 680)
         self.project_root = PROJECT_ROOT
@@ -392,6 +444,21 @@ class AnnotationDesktopApp(tk.Tk):
 
         # 5. Background Live Watcher for XAnyLabeling Progress
         self.after(1000, self._start_workspace_watcher)
+        self.after(1000, self._refresh_activity_view)
+
+        # 5b. Centralized NAS Status Service (single shared 30s poller)
+        self.nas_status_state = "UNKNOWN"
+        self.nas_status_service = None
+        if CentralNasStatusService is not None:
+            self.nas_status_service = CentralNasStatusService(
+                client_provider=lambda: self.agent.client if self.agent else None,
+                poll_interval=30.0,
+                request_timeout=6.0,
+            )
+            self.nas_status_service.subscribe(self._on_nas_status_update)
+            self.nas_status_service.start_polling()
+
+        self.protocol("WM_DELETE_WINDOW", self._on_app_close)
 
         # 6. Global Ergonomic Keyboard Shortcuts
         self.bind("<Return>", self._on_global_return_key)
@@ -416,13 +483,13 @@ class AnnotationDesktopApp(tk.Tk):
         self.C_TEXT_MUTED = "#64748B"    # Slate 500
         self.C_TEXT_LIGHT = "#94A3B8"    # Slate 400
 
-        # Left Sidebar Theme
-        self.C_SIDEBAR_BG = "#0F172A"       # Deep Slate 900
-        self.C_SIDEBAR_HOVER = "#1E293B"    # Slate 800
-        self.C_SIDEBAR_ACTIVE = "#1E293B"   # Active item background
-        self.C_SIDEBAR_TEXT = "#F8FAFC"     # Slate 50
+        # Left Sidebar Theme (Data Nexus Navy)
+        self.C_SIDEBAR_BG = "#0B1224"       # Deep Navy
+        self.C_SIDEBAR_HOVER = "#162038"    # Navy Hover
+        self.C_SIDEBAR_ACTIVE = "#4F46E5"   # Indigo 600 Active Pill
+        self.C_SIDEBAR_TEXT = "#FFFFFF"     # White
         self.C_SIDEBAR_MUTED = "#94A3B8"    # Slate 400
-        self.C_SIDEBAR_ACCENT = "#6366F1"   # Indigo 500
+        self.C_SIDEBAR_ACCENT = "#818CF8"   # Indigo 400
         self.C_SIDEBAR_BORDER = "#1E293B"   # Slate 800
 
         # Semantics & Accents
@@ -572,14 +639,23 @@ class AnnotationDesktopApp(tk.Tk):
 
     def _init_agent(self) -> None:
         if AnnotatorAgent is not None:
+            if self.agent:
+                self.agent.activity_service.stop()
             default_server = self._get_default_server_url()
             raw_root = (ENV_CONFIG.get("ROOT") or os.getenv("ROOT") or str(Path.home() / "nas_annotation_workspace")).strip().strip("'\"")
             default_root = os.path.expandvars(os.path.expanduser(raw_root))
-            self.agent = AnnotatorAgent(server_url=default_server, local_root=default_root)
+            local_config = read_config_file()
+            xanylabeling_bin = (os.getenv("XANYLABELING") or local_config.get("XANYLABELING") or "xanylabeling").strip()
+            self.agent = AnnotatorAgent(
+                server_url=default_server,
+                local_root=default_root,
+                xanylabeling_bin=xanylabeling_bin,
+            )
+            self.agent.activity_service.start()
 
     def _load_saved_credentials(self) -> tuple[str, str]:
-        default_user = "annotator1"
-        default_pass = "Annotator@2026"
+        default_user = ""
+        default_pass = ""
         try:
             if self.credentials_file.exists():
                 data = json.loads(self.credentials_file.read_text(encoding="utf-8"))
@@ -661,7 +737,7 @@ class AnnotationDesktopApp(tk.Tk):
         self.wf_workspace_var = tk.StringVar(value="0 downloaded locally | 0 annotated")
         self.wf_fetch_status_var = tk.StringVar(value="Ready to download")
         self.wf_annotate_status_var = tk.StringVar(value="Waiting for download")
-        self.wf_annotate_count_var = tk.StringVar(value="0 / 0 images labeled (0%)")
+        self.wf_annotate_count_var = tk.StringVar(value="0 / 0 images submitted (0%)")
         self.wf_sync_status_var = tk.StringVar(value="Waiting for annotations")
         self.wf_clean_status_var = tk.StringVar(value="Locked until submission")
         self.wf_next_title_var = tk.StringVar(value="Checking your assigned projects...")
@@ -689,13 +765,13 @@ class AnnotationDesktopApp(tk.Tk):
     def _make_ui(self) -> None:
         self.configure(bg=self.C_APP_BG)
 
-        # Full-Width Modern Content Workspace
-        self.sidebar = tk.Frame(self, bg=self.C_SIDEBAR_BG, width=240)
-        # Build sidebar references so all properties exist, but keep it unpacked for clean annotator UX
+        # Data Nexus Layout: Dark Navy Sidebar + Light Content Workspace
+        self.sidebar = tk.Frame(self, bg=self.C_SIDEBAR_BG, width=220)
+        self.sidebar.pack_propagate(False)
         self._build_sidebar()
 
         self.main_container = tk.Frame(self, bg=self.C_APP_BG)
-        self.main_container.pack(fill="both", expand=True)
+        self.main_container.pack(side="left", fill="both", expand=True)
 
         # 1. Build Top Header Bar in Main Area
         self._build_top_bar()
@@ -743,7 +819,7 @@ class AnnotationDesktopApp(tk.Tk):
             padx=12,
             pady=4,
             cursor="hand2",
-            command=lambda: threading.Thread(target=self.check_nas_connection, daemon=True).start(),
+            command=self._trigger_nas_refresh,
         )
         btn_recheck.pack(side="right")
 
@@ -758,6 +834,9 @@ class AnnotationDesktopApp(tk.Tk):
         self._build_screen_login()
         self._build_screen_overview()
         self._build_screen_projects()
+        self.activity_view = AnnotationActivityView(self, self.views_container)
+        self.activity_view.grid(row=0, column=0, sticky="nsew")
+        self.views["activity"] = self.activity_view
         self._build_screen_logs()
         self._build_screen_settings()
         self.views["batch"] = self.views["overview"]
@@ -776,12 +855,12 @@ class AnnotationDesktopApp(tk.Tk):
         # Geometric Logo Badge
         logo_badge = tk.Label(
             logo_row,
-            text="◈",
-            font=("Helvetica", 14, "bold"),
-            fg="#818CF8",
-            bg="#1E293B",
-            padx=7,
-            pady=2,
+            text="D",
+            font=("Helvetica", 13, "bold"),
+            fg="#FFFFFF",
+            bg="#2563EB",
+            padx=9,
+            pady=3,
             relief="flat",
         )
         logo_badge.pack(side="left")
@@ -791,7 +870,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         tk.Label(
             title_box,
-            text="NAS Annotation",
+            text="Data Nexus",
             font=self.font_brand,
             fg=self.C_SIDEBAR_TEXT,
             bg=self.C_SIDEBAR_BG,
@@ -800,7 +879,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         tk.Label(
             title_box,
-            text="Workstation Studio v2.0",
+            text="Unified AI Platform",
             font=("Helvetica", 8),
             fg=self.C_SIDEBAR_MUTED,
             bg=self.C_SIDEBAR_BG,
@@ -813,10 +892,11 @@ class AnnotationDesktopApp(tk.Tk):
         # Navigation Menu List
         self.nav_items: Dict[str, Dict[str, Any]] = {}
         nav_destinations = [
-            ("overview", "▸", "My Work (Step-by-Step)", "Select project & complete 4-step workflow"),
-            ("projects", "▸", "All Assigned Tasks", "View all assigned projects and batches"),
-            ("logs", "▸", "Activity Logs", "Workstation audit trail"),
-            ("settings", "*", "Settings & Config", "Credentials & legacy mode"),
+            ("overview", "▸", "Annotation", "Select project & complete 4-step workflow"),
+            ("projects", "▸", "Assigned Tasks", "View all assigned projects and batches"),
+            ("activity", "▸", "Annotation Activity", "Track annotation versions and synchronization"),
+            ("logs", "▸", "Activity Log", "Workstation audit trail"),
+            ("settings", "*", "Settings", "Credentials & legacy mode"),
         ]
 
         menu_frame = tk.Frame(self.sidebar, bg=self.C_SIDEBAR_BG)
@@ -931,66 +1011,47 @@ class AnnotationDesktopApp(tk.Tk):
             bg=self.C_CARD_BG,
             highlightbackground=self.C_CARD_BORDER,
             highlightthickness=1,
-            padx=20,
-            pady=10,
+            padx=22,
+            pady=12,
         )
         self.top_bar.pack(fill="x")
 
-        # Left brand & user badge
-        left_box = tk.Frame(self.top_bar, bg=self.C_CARD_BG)
-        left_box.pack(side="left")
+        # Row 1: Breadcrumb + Status Pills + Actions
+        top_row = tk.Frame(self.top_bar, bg=self.C_CARD_BG)
+        top_row.pack(fill="x", pady=(0, 10))
 
-        brand_row = tk.Frame(left_box, bg=self.C_CARD_BG)
-        brand_row.pack(anchor="w")
+        crumb_row = tk.Frame(top_row, bg=self.C_CARD_BG)
+        crumb_row.pack(side="left")
 
         tk.Label(
-            brand_row,
-            text="◈ NAS Annotation Studio",
-            font=self.font_brand,
-            fg=self.C_PRIMARY,
+            crumb_row,
+            text="Annotation  ›  ",
+            font=("Helvetica", 9),
+            fg=self.C_TEXT_MUTED,
+            bg=self.C_CARD_BG,
+        ).pack(side="left")
+
+        tk.Label(
+            crumb_row,
+            text="NAS Annotation Studio",
+            font=("Helvetica", 9, "bold"),
+            fg=self.C_TEXT_PRIMARY,
             bg=self.C_CARD_BG,
         ).pack(side="left")
 
         self.user_badge_lbl = tk.Label(
-            brand_row,
+            crumb_row,
             textvariable=self.user_badge_var,
-            font=("Helvetica", 9, "bold"),
-            fg=self.C_TEXT_MUTED,
-            bg="#F1F5F9",
+            font=("Helvetica", 8, "bold"),
+            fg=self.C_PRIMARY,
+            bg=self.C_PRIMARY_LIGHT,
             padx=8,
             pady=2,
         )
         self.user_badge_lbl.pack(side="left", padx=(10, 0))
 
-        # Center segmented horizontal navigation tabs
-        tabs_frame = tk.Frame(self.top_bar, bg=self.C_CARD_BG)
-        tabs_frame.pack(side="left", padx=(28, 0))
-
-        self.tab_buttons: Dict[str, tk.Button] = {}
-        tab_defs = [
-            ("overview", "My Work"),
-            ("projects", "Assigned Tasks"),
-            ("logs", "Activity Log"),
-        ]
-        for target, label in tab_defs:
-            btn = tk.Button(
-                tabs_frame,
-                text=label,
-                font=self.font_body_bold,
-                bg="#1E293B" if target == "overview" else "#F1F5F9",
-                fg="#FFFFFF" if target == "overview" else self.C_TEXT_PRIMARY,
-                relief="flat",
-                bd=0,
-                padx=14,
-                pady=5,
-                cursor="hand2",
-                command=lambda t=target: self.switch_view(t),
-            )
-            btn.pack(side="left", padx=3)
-            self.tab_buttons[target] = btn
-
         # Right status pills & actions
-        right_box = tk.Frame(self.top_bar, bg=self.C_CARD_BG)
+        right_box = tk.Frame(top_row, bg=self.C_CARD_BG)
         right_box.pack(side="right")
 
         # Server Connection Pill
@@ -1017,16 +1078,16 @@ class AnnotationDesktopApp(tk.Tk):
             pady=4,
             relief="flat",
         )
-        self.nas_pill.pack(side="left", padx=(0, 10))
+        self.nas_pill.pack(side="left", padx=(0, 8))
 
         # Global Refresh Button
         refresh_btn = tk.Button(
             right_box,
             text="⟳ Refresh",
             font=self.font_body,
-            bg=self.C_APP_BG,
+            bg=self.C_CARD_BG,
             fg=self.C_TEXT_PRIMARY,
-            activebackground=self.C_CARD_BORDER,
+            activebackground=self.C_SURFACE_ALT,
             relief="flat",
             bd=1,
             highlightthickness=1,
@@ -1043,7 +1104,7 @@ class AnnotationDesktopApp(tk.Tk):
             right_box,
             text="Log Out",
             font=self.font_body,
-            bg=self.C_APP_BG,
+            bg=self.C_CARD_BG,
             fg=self.C_DANGER,
             activebackground=self.C_DANGER_LIGHT,
             relief="flat",
@@ -1056,6 +1117,57 @@ class AnnotationDesktopApp(tk.Tk):
             command=self.central_logout,
         )
         logout_btn.pack(side="left", padx=(6, 0))
+
+        # Row 2: Studio Title + Segmented Navigation Tabs
+        header_row = tk.Frame(self.top_bar, bg=self.C_CARD_BG)
+        header_row.pack(fill="x")
+
+        title_col = tk.Frame(header_row, bg=self.C_CARD_BG)
+        title_col.pack(side="left")
+
+        self.studio_title = tk.Label(
+            title_col,
+            font=("Helvetica", 15, "bold"),
+            fg=self.C_TEXT_PRIMARY,
+            bg=self.C_CARD_BG,
+        )
+        self.studio_title.pack(anchor="w")
+
+        self.studio_subtitle = tk.Label(
+            title_col,
+            font=("Helvetica", 9),
+            fg=self.C_TEXT_MUTED,
+            bg=self.C_CARD_BG,
+        )
+        self.studio_subtitle.pack(anchor="w")
+
+        tabs_frame = tk.Frame(header_row, bg=self.C_CARD_BG)
+        tabs_frame.pack(side="right", anchor="s")
+
+        self.tab_buttons: Dict[str, tk.Button] = {}
+        tab_defs = [
+            ("overview", "My Work"),
+            ("projects", "Assigned Tasks"),
+            ("logs", "Activity Log"),
+        ]
+        for target, label in tab_defs:
+            btn = tk.Button(
+                tabs_frame,
+                text=label,
+                font=self.font_body_bold,
+                bg=self.C_PRIMARY if target == "overview" else self.C_CARD_BG,
+                fg="#FFFFFF" if target == "overview" else self.C_TEXT_PRIMARY,
+                relief="flat",
+                bd=1,
+                highlightthickness=1,
+                highlightbackground=self.C_PRIMARY if target == "overview" else self.C_CARD_BORDER,
+                padx=14,
+                pady=6,
+                cursor="hand2",
+                command=lambda t=target: self.switch_view(t),
+            )
+            btn.pack(side="left", padx=4)
+            self.tab_buttons[target] = btn
 
     def _on_nav_hover(self, key: str, is_enter: bool) -> None:
         if self.current_view == key:
@@ -1072,12 +1184,14 @@ class AnnotationDesktopApp(tk.Tk):
         self.current_view = target
 
         if target == "login":
-            if hasattr(self, "sidebar") and self.sidebar.winfo_ismapped():
+            if hasattr(self, "sidebar"):
                 self.sidebar.pack_forget()
-            if hasattr(self, "top_bar") and self.top_bar.winfo_ismapped():
+            if hasattr(self, "top_bar"):
                 self.top_bar.pack_forget()
-            if hasattr(self, "nas_alert_frame") and self.nas_alert_frame.winfo_ismapped():
+            if hasattr(self, "nas_alert_frame"):
                 self.nas_alert_frame.pack_forget()
+            if hasattr(self, "views_container"):
+                self.views_container.pack_configure(padx=0, pady=0)
             def set_login_focus():
                 if hasattr(self, "login_pass_entry") and hasattr(self, "login_user_entry"):
                     if self.central_user_var.get().strip():
@@ -1086,9 +1200,13 @@ class AnnotationDesktopApp(tk.Tk):
                         self.login_user_entry.focus_set()
             self.safe_after(50, set_login_focus)
         else:
+            if hasattr(self, "views_container"):
+                self.views_container.pack_configure(padx=20, pady=(12, 16))
+            if hasattr(self, "sidebar") and not self.sidebar.winfo_ismapped():
+                self.sidebar.pack(side="left", fill="y", before=self.main_container)
             if hasattr(self, "top_bar") and not self.top_bar.winfo_ismapped():
                 self.top_bar.pack(fill="x", before=self.views_container)
-            if not self.is_nas_connected and hasattr(self, "nas_alert_frame") and not self.nas_alert_frame.winfo_ismapped():
+            if getattr(self, "nas_status_state", "UNKNOWN") in {"DISCONNECTED", "DEGRADED"} and hasattr(self, "nas_alert_frame") and not self.nas_alert_frame.winfo_ismapped():
                 self.nas_alert_frame.pack(fill="x", padx=20, pady=(10, 0), before=self.views_container)
 
         # Update top navigation tab buttons styling
@@ -1096,8 +1214,9 @@ class AnnotationDesktopApp(tk.Tk):
             for key, btn in self.tab_buttons.items():
                 is_active = (key == target) or (target == "batch" and key == "overview")
                 btn.configure(
-                    bg="#1E293B" if is_active else "#F1F5F9",
+                    bg=self.C_PRIMARY if is_active else self.C_CARD_BG,
                     fg="#FFFFFF" if is_active else self.C_TEXT_PRIMARY,
+                    highlightbackground=self.C_PRIMARY if is_active else self.C_CARD_BORDER,
                 )
 
         # Update sidebar navigation styling if mapped
@@ -1126,6 +1245,7 @@ class AnnotationDesktopApp(tk.Tk):
                 "All Assigned Tasks",
                 "Full catalog of dataset assignments allocated to your account by the project manager.",
             ),
+            "activity": ("Annotation Activity", "Image activity, review status, and synchronization"),
             "logs": (
                 "Activity Logs",
                 "Audit trail of downloads, annotations, and NAS synchronization operations.",
@@ -1138,6 +1258,10 @@ class AnnotationDesktopApp(tk.Tk):
         title, sub = headers.get(target, ("Workstation", ""))
         self.top_title_var.set(title)
         self.top_subtitle_var.set(sub)
+        self.studio_title.configure(text=title if target == "activity" else "NAS Annotation Studio")
+        self.studio_subtitle.configure(
+            text=sub if target == "activity" else "Manage NAS datasets, assign annotation tasks and track progress."
+        )
 
         # Raise target view
         if target in self.views:
@@ -1146,6 +1270,8 @@ class AnnotationDesktopApp(tk.Tk):
         # Trigger project refresh on opening projects view
         if target == "projects":
             self.refresh_assignments()
+        elif target == "activity":
+            self.activity_view.refresh()
         elif target == "overview":
             self.central_refresh_status()
             self.refresh_assignments()
@@ -1205,104 +1331,238 @@ class AnnotationDesktopApp(tk.Tk):
     # 0. SCREEN: DEDICATED OPERATOR LOGIN
     # -------------------------------------------------------------------------
     def _build_screen_login(self) -> None:
-        view = tk.Frame(self.views_container, bg=self.C_APP_BG)
+        view = tk.Frame(self.views_container, bg="#F7F8FF")
         view.grid(row=0, column=0, sticky="nsew")
         self.views["login"] = view
 
-        # Centered frame container
-        center_box = tk.Frame(view, bg=self.C_APP_BG)
-        center_box.place(relx=0.5, rely=0.5, anchor="center")
+        # 36% Left Branding Panel / 64% Right Login Section
+        view.columnconfigure(0, weight=36)
+        view.columnconfigure(1, weight=64)
+        view.rowconfigure(0, weight=1)
 
-        card_outer, card_inner = self._create_card(center_box, padx=32, pady=28)
+        # ---------------------------------------------------------------------
+        # LEFT BRANDING PANEL (#101A3A)
+        # ---------------------------------------------------------------------
+        left_bg = "#101A3A"
+        left_panel = tk.Frame(view, bg=left_bg)
+        left_panel.grid(row=0, column=0, sticky="nsew")
+
+        left_inner = tk.Frame(left_panel, bg=left_bg, padx=40)
+        left_inner.place(relx=0.5, rely=0.5, anchor="center", relwidth=0.92)
+
+        # [BLUE D LOGO] Data Nexus
+        brand_row = tk.Frame(left_inner, bg=left_bg)
+        brand_row.pack(fill="x", pady=(0, 18))
+
+        d_logo = tk.Canvas(brand_row, width=36, height=36, bg=left_bg, highlightthickness=0)
+        d_logo.pack(side="left")
+        # Blue D-shaped Data Nexus logo
+        d_logo.create_polygon(4, 3, 20, 3, 30, 10, 32, 18, 30, 26, 20, 33, 4, 33, fill="#2563EB", outline="#3B82F6", width=1, smooth=True)
+        d_logo.create_polygon(11, 10, 19, 10, 24, 14, 24, 22, 19, 26, 11, 26, fill=left_bg, outline=left_bg, smooth=True)
+
+        tk.Label(
+            brand_row,
+            text="Data Nexus",
+            font=("Helvetica", 16, "bold"),
+            fg="#FFFFFF",
+            bg=left_bg,
+        ).pack(side="left", padx=(10, 0))
+
+        # Subtle horizontal divider
+        tk.Frame(left_inner, bg="#172451", height=1).pack(fill="x", pady=(0, 20))
+
+        # Heading: Annotation / Workstation
+        tk.Label(
+            left_inner,
+            text="Annotation",
+            font=("Helvetica", 24, "bold"),
+            fg="#FFFFFF",
+            bg=left_bg,
+            anchor="w",
+        ).pack(anchor="w")
+
+        tk.Label(
+            left_inner,
+            text="Workstation",
+            font=("Helvetica", 24, "bold"),
+            fg="#7047F5",
+            bg=left_bg,
+            anchor="w",
+        ).pack(anchor="w", pady=(0, 26))
+
+        # 4-Step Workflow Section
+        steps_box = tk.Frame(left_inner, bg=left_bg)
+        steps_box.pack(fill="x")
+
+        timeline_steps = [
+            ("download", "1. Download assigned batch", "From central platform to local SSD"),
+            ("tag", "2. Annotate in XAnyLabeling", "Work with images in your local workspace"),
+            ("shield", "3. Validate & submit", "Check annotation JSON and send work to server"),
+            ("refresh", "4. Clean & continue", "Clean completed local files and start the next batch"),
+        ]
+        for idx, (icon_kind, title, desc) in enumerate(timeline_steps):
+            row = tk.Frame(steps_box, bg=left_bg)
+            row.pack(fill="x", anchor="n")
+
+            icon_col = tk.Frame(row, bg=left_bg)
+            icon_col.pack(side="left", anchor="n")
+
+            cv = tk.Canvas(icon_col, width=42, height=42, bg=left_bg, highlightthickness=0)
+            cv.pack()
+            cv.create_rectangle(2, 2, 40, 40, fill="#2A235A", outline="#7047F5", width=1)
+            if icon_kind == "download":
+                cv.create_line(21, 11, 21, 26, fill="#FFFFFF", width=2.2)
+                cv.create_line(15, 20, 21, 26, 27, 20, fill="#FFFFFF", width=2.2)
+                cv.create_line(12, 29, 12, 32, 30, 32, 30, 29, fill="#FFFFFF", width=2.2)
+            elif icon_kind == "tag":
+                cv.create_polygon(13, 13, 22, 13, 31, 22, 22, 31, 13, 22, fill="", outline="#FFFFFF", width=2.2)
+                cv.create_oval(17, 17, 20, 20, fill="#FFFFFF", outline="#FFFFFF")
+            elif icon_kind == "shield":
+                cv.create_polygon(21, 10, 31, 14, 29, 26, 21, 32, 13, 26, 11, 14, fill="", outline="#FFFFFF", width=2.2)
+                cv.create_line(16, 21, 20, 25, 26, 17, fill="#FFFFFF", width=2.2)
+            elif icon_kind == "refresh":
+                cv.create_arc(11, 11, 31, 31, start=30, extent=130, style="arc", outline="#FFFFFF", width=2.2)
+                cv.create_arc(11, 11, 31, 31, start=210, extent=130, style="arc", outline="#FFFFFF", width=2.2)
+                cv.create_line(26, 13, 30, 15, 28, 19, fill="#FFFFFF", width=2.0)
+                cv.create_line(16, 29, 12, 27, 14, 23, fill="#FFFFFF", width=2.0)
+
+            if idx < len(timeline_steps) - 1:
+                cv_line = tk.Canvas(icon_col, width=42, height=24, bg=left_bg, highlightthickness=0)
+                cv_line.pack()
+                cv_line.create_line(21, 0, 21, 24, fill="#4338CA", width=2)
+
+            txt_col = tk.Frame(row, bg=left_bg)
+            txt_col.pack(side="left", fill="x", expand=True, padx=(14, 0), pady=(2, 14))
+            tk.Label(txt_col, text=title, font=("Helvetica", 11, "bold"), fg="#FFFFFF", bg=left_bg, anchor="w").pack(anchor="w")
+            tk.Label(txt_col, text=desc, font=("Helvetica", 9), fg="#CBD5E1", bg=left_bg, anchor="w", wraplength=310, justify="left").pack(anchor="w", pady=(2, 0))
+
+        # ---------------------------------------------------------------------
+        # RIGHT LOGIN SECTION (#F7F8FF)
+        # ---------------------------------------------------------------------
+        right_panel = tk.Frame(view, bg="#F7F8FF")
+        right_panel.grid(row=0, column=1, sticky="nsew")
+
+        # Soft shadow frame + white login card
+        shadow_box = tk.Frame(right_panel, bg="#E6E9F5", padx=2, pady=2)
+        shadow_box.place(relx=0.5, rely=0.5, anchor="center")
+
+        card_outer = tk.Frame(
+            shadow_box,
+            bg="#FFFFFF",
+            highlightbackground="#E2E8F0",
+            highlightthickness=1,
+            padx=40,
+            pady=36,
+        )
         card_outer.pack(fill="both", expand=True)
 
-        # Brand header
-        header_row = tk.Frame(card_inner, bg=self.C_CARD_BG)
-        header_row.pack(fill="x", pady=(0, 6))
+        # Login Card Header: Annotator Sign In
+        hdr_row = tk.Frame(card_outer, bg="#FFFFFF")
+        hdr_row.pack(fill="x", pady=(0, 22))
 
-        logo_lbl = tk.Label(
-            header_row,
-            text="◈",
-            font=("Helvetica", 16, "bold"),
-            fg="#818CF8",
-            bg="#1E293B",
-            padx=8,
-            pady=3,
-        )
-        logo_lbl.pack(side="left")
-
-        title_box = tk.Frame(header_row, bg=self.C_CARD_BG)
-        title_box.pack(side="left", padx=(12, 0))
+        hdr_icon = tk.Canvas(hdr_row, width=28, height=28, bg="#FFFFFF", highlightthickness=0)
+        hdr_icon.pack(side="left", padx=(0, 10))
+        hdr_icon.create_oval(9, 4, 19, 14, outline="#7047F5", width=2)
+        hdr_icon.create_arc(5, 15, 23, 27, start=0, extent=180, style="arc", outline="#7047F5", width=2)
 
         tk.Label(
-            title_box,
-            text="NAS Annotation Workstation",
-            font=self.font_title,
+            hdr_row,
+            text="Annotator Sign In",
+            font=("Helvetica", 18, "bold"),
             fg=self.C_TEXT_PRIMARY,
-            bg=self.C_CARD_BG,
+            bg="#FFFFFF",
             anchor="w",
-        ).pack(anchor="w")
-
-        tk.Label(
-            title_box,
-            text="Operator Login — Start Your Annotation Shift",
-            font=self.font_sub,
-            fg=self.C_TEXT_MUTED,
-            bg=self.C_CARD_BG,
-            anchor="w",
-        ).pack(anchor="w")
-
-        # Divider
-        tk.Frame(card_inner, bg=self.C_CARD_BORDER, height=1).pack(fill="x", pady=(12, 16))
+        ).pack(side="left")
 
         # Login Form
-        form = tk.Frame(card_inner, bg=self.C_CARD_BG)
-        form.pack(fill="x", pady=(0, 10))
+        form = tk.Frame(card_outer, bg="#FFFFFF")
+        form.pack(fill="x", pady=(0, 8))
 
-        tk.Label(form, text="Username:", font=self.font_body_bold, fg=self.C_TEXT_PRIMARY, bg=self.C_CARD_BG).pack(anchor="w", pady=(0, 4))
-        self.login_user_entry = ttk.Entry(form, textvariable=self.central_user_var, font=self.font_body, width=32)
-        self.login_user_entry.pack(fill="x", pady=(0, 12))
+        tk.Label(form, text="Username", font=self.font_body_bold, fg=self.C_TEXT_PRIMARY, bg="#FFFFFF").pack(anchor="w", pady=(0, 6))
+        user_box = tk.Frame(form, bg="#F8FAFC", highlightbackground="#CBD5E1", highlightthickness=1, padx=10, pady=6)
+        user_box.pack(fill="x", pady=(0, 16))
+
+        u_icon = tk.Canvas(user_box, width=18, height=18, bg="#F8FAFC", highlightthickness=0)
+        u_icon.pack(side="left", padx=(0, 8))
+        u_icon.create_oval(5, 2, 13, 10, outline="#64748B", width=1.6)
+        u_icon.create_arc(3, 11, 15, 19, start=0, extent=180, style="arc", outline="#64748B", width=1.6)
+
+        self.login_user_entry = tk.Entry(
+            user_box,
+            textvariable=self.central_user_var,
+            font=("Helvetica", 11),
+            bg="#F8FAFC",
+            fg=self.C_TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+            width=36,
+        )
+        self.login_user_entry.pack(side="left", fill="x", expand=True)
         self.login_user_entry.bind("<KeyRelease>", lambda e: self._save_credentials(self.central_user_var.get(), self.central_pass_var.get()))
 
-        tk.Label(form, text="Password:", font=self.font_body_bold, fg=self.C_TEXT_PRIMARY, bg=self.C_CARD_BG).pack(anchor="w", pady=(0, 4))
+        tk.Label(form, text="Password", font=self.font_body_bold, fg=self.C_TEXT_PRIMARY, bg="#FFFFFF").pack(anchor="w", pady=(0, 6))
+        pass_box = tk.Frame(form, bg="#F8FAFC", highlightbackground="#CBD5E1", highlightthickness=1, padx=10, pady=6)
+        pass_box.pack(fill="x", pady=(0, 14))
 
-        pass_row = tk.Frame(form, bg=self.C_CARD_BG)
-        pass_row.pack(fill="x", pady=(0, 14))
+        l_icon = tk.Canvas(pass_box, width=18, height=18, bg="#F8FAFC", highlightthickness=0)
+        l_icon.pack(side="left", padx=(0, 8))
+        l_icon.create_rectangle(4, 8, 14, 16, outline="#64748B", width=1.6)
+        l_icon.create_arc(6, 2, 12, 10, start=0, extent=180, style="arc", outline="#64748B", width=1.6)
 
-        self.login_pass_entry = ttk.Entry(pass_row, textvariable=self.central_pass_var, show="*", font=self.font_body)
+        self.login_pass_entry = tk.Entry(
+            pass_box,
+            textvariable=self.central_pass_var,
+            show="*",
+            font=("Helvetica", 11),
+            bg="#F8FAFC",
+            fg=self.C_TEXT_PRIMARY,
+            relief="flat",
+            bd=0,
+        )
         self.login_pass_entry.pack(side="left", fill="x", expand=True)
         self.login_pass_entry.bind("<KeyRelease>", lambda e: self._save_credentials(self.central_user_var.get(), self.central_pass_var.get()))
 
-        self.btn_login_toggle_pass = ttk.Button(pass_row, text="Show", width=7, command=self._toggle_login_pass_visibility)
-        self.btn_login_toggle_pass.pack(side="left", padx=(6, 0))
+        self.btn_login_toggle_pass = tk.Button(
+            pass_box,
+            text="Show",
+            font=("Helvetica", 9, "bold"),
+            fg="#64748B",
+            bg="#F8FAFC",
+            activebackground="#E2E8F0",
+            relief="flat",
+            bd=0,
+            cursor="hand2",
+            command=self._toggle_login_pass_visibility,
+        )
+        self.btn_login_toggle_pass.pack(side="left", padx=(8, 0))
 
         # Error label
         tk.Label(
-            card_inner,
+            card_outer,
             textvariable=self.login_error_var,
             font=self.font_sub,
             fg=self.C_DANGER,
-            bg=self.C_CARD_BG,
-            wraplength=380,
+            bg="#FFFFFF",
+            wraplength=420,
             justify="left",
         ).pack(anchor="w", pady=(0, 10))
 
-        # Submit button
-        self.login_btn_row = tk.Frame(card_inner, bg=self.C_CARD_BG)
+        # Full-width Purple Log In button
+        self.login_btn_row = tk.Frame(card_outer, bg="#FFFFFF")
         self.login_btn_row.pack(fill="x")
 
         self.btn_login_submit = tk.Button(
             self.login_btn_row,
-            text="Start Work / Log In",
-            font=self.font_body_bold,
-            bg=self.C_PRIMARY,
+            text="Log In",
+            font=("Helvetica", 12, "bold"),
+            bg="#7047F5",
             fg="#FFFFFF",
-            activebackground=self.C_PRIMARY_HOVER,
+            activebackground="#5B35D5",
             activeforeground="#FFFFFF",
             relief="flat",
             bd=0,
             padx=18,
-            pady=10,
+            pady=11,
             cursor="hand2",
             command=self.central_login,
         )
@@ -1422,15 +1682,64 @@ class AnnotationDesktopApp(tk.Tk):
                 tk.Label(s_box, text="➔", font=("Helvetica", 11, "bold"), fg=self.C_TEXT_LIGHT, bg=self.C_APP_BG).pack(side="right", padx=6)
 
         # ---------------------------------------------------------------------
-        # 3. THE UNIFIED ACTION STAGE (THE ONLY PRIMARY ACTION CARD)
+        # 2b. ADMIN REWORK BANNER (Visible only when images are returned)
         # ---------------------------------------------------------------------
-        self.action_card_outer, self.action_card_inner = self._create_card(
+        self.rework_banner_outer = tk.Frame(
             view,
-            padx=24,
+            bg="#FFF1F2",
+            highlightbackground=self.C_DANGER,
+            highlightthickness=1,
+            padx=16,
+            pady=12,
+        )
+        rework_hdr = tk.Frame(self.rework_banner_outer, bg="#FFF1F2")
+        rework_hdr.pack(fill="x", pady=(0, 6))
+        tk.Label(
+            rework_hdr,
+            text="[!] Admin Returned Image(s) for Correction",
+            font=("Helvetica", 10, "bold"),
+            fg=self.C_DANGER_TEXT,
+            bg="#FFF1F2",
+        ).pack(side="left")
+
+        rework_body = tk.Frame(self.rework_banner_outer, bg="#FFF1F2")
+        rework_body.pack(fill="x")
+        self.rework_list_text = tk.Text(
+            rework_body,
+            height=4,
+            wrap="word",
+            font=("Helvetica", 9),
+            bg="#FFFFFF",
+            fg=self.C_DANGER_TEXT,
+            relief="flat",
+            bd=1,
+            highlightbackground="#FECDD3",
+            highlightthickness=1,
+            padx=8,
+            pady=6,
+            state="disabled",
+        )
+        rework_scroll = ttk.Scrollbar(rework_body, orient="vertical", command=self.rework_list_text.yview)
+        self.rework_list_text.configure(yscrollcommand=rework_scroll.set)
+        self.rework_list_text.pack(side="left", fill="x", expand=True)
+        rework_scroll.pack(side="right", fill="y")
+
+        # ---------------------------------------------------------------------
+        # 3. TWO-COLUMN BOTTOM STAGE (ACTION CARD + WORKSTATION STATUS)
+        # ---------------------------------------------------------------------
+        self.bottom_split = tk.Frame(view, bg=self.C_APP_BG)
+        self.bottom_split.pack(fill="both", expand=True)
+        self.bottom_split.columnconfigure(0, weight=3)
+        self.bottom_split.columnconfigure(1, weight=2)
+        self.bottom_split.rowconfigure(0, weight=1)
+
+        self.action_card_outer, self.action_card_inner = self._create_card(
+            self.bottom_split,
+            padx=22,
             pady=18,
             highlightbackground="#818CF8",
         )
-        self.action_card_outer.pack(fill="x", pady=(0, 10))
+        self.action_card_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
         # Step Pill & Headline
         head_row = tk.Frame(self.action_card_inner, bg=self.C_CARD_BG)
@@ -1462,7 +1771,7 @@ class AnnotationDesktopApp(tk.Tk):
             fg=self.C_TEXT_MUTED,
             bg=self.C_CARD_BG,
             anchor="w",
-            wraplength=850,
+            wraplength=520,
             justify="left",
         ).pack(anchor="w", pady=(0, 10))
 
@@ -1487,15 +1796,15 @@ class AnnotationDesktopApp(tk.Tk):
         )
         self.btn_main_action.pack(side="left", padx=(0, 12))
 
-        # Step 2 Specific Widgets: Progress bar & Secondary "Submit Early" button
-        self.step2_widget_frame = tk.Frame(action_btn_box, bg=self.C_CARD_BG)
+        # Step 2 Specific Widgets: Progress bar & Secondary "Submit Early" button (own row so nothing clips)
+        self.step2_widget_frame = tk.Frame(self.action_card_inner, bg=self.C_CARD_BG)
         # (Packed/unpacked dynamically in _update_workflow_state)
 
         self.wf_progress_bar = ttk.Progressbar(
             self.step2_widget_frame,
             orient="horizontal",
             mode="determinate",
-            length=200,
+            length=180,
             style="Horizontal.TProgressbar",
         )
         self.wf_progress_bar.pack(side="left", padx=(0, 10))
@@ -1517,11 +1826,21 @@ class AnnotationDesktopApp(tk.Tk):
             relief="flat",
             bd=0,
             padx=14,
-            pady=8,
+            pady=6,
             cursor="hand2",
             command=self.central_sync,
         )
         self.btn_secondary_action.pack(side="left")
+
+        self.review_handoff_controls = tk.Frame(self.action_card_inner, bg=self.C_CARD_BG)
+        self.btn_resume_review = ttk.Button(
+            self.review_handoff_controls, text="Resume X-AnyLabeling", command=self.central_launch_xany
+        )
+        self.btn_resume_review.pack(side="left", padx=(0, 8))
+        self.btn_checked_submit = ttk.Button(
+            self.review_handoff_controls, text="Submit Checked Images", command=self.central_review_handoff
+        )
+        self.btn_checked_submit.pack(side="left")
 
         # Redownload / Reset Cache Button
         self.btn_reset_cache = tk.Button(
@@ -1542,13 +1861,14 @@ class AnnotationDesktopApp(tk.Tk):
         self.btn_reset_cache.pack(side="right", padx=(10, 0))
 
         # Action status label
-        tk.Label(
+        self.wf_status_lbl = tk.Label(
             self.action_card_inner,
             textvariable=self.wf_fetch_status_var,
             font=("Helvetica", 9),
             fg=self.C_TEXT_MUTED,
             bg=self.C_CARD_BG,
-        ).pack(anchor="w", pady=(4, 0))
+        )
+        self.wf_status_lbl.pack(anchor="w", pady=(4, 0))
 
         # Compatibility Aliases so all callbacks work unchanged
         self.hero_outer = self.action_card_outer
@@ -1567,15 +1887,37 @@ class AnnotationDesktopApp(tk.Tk):
         self.c4_badge = tk.Label()
 
         # ---------------------------------------------------------------------
-        # 4. RECENT ACTIVITY CONSOLE (COMPACT MINI LOG)
+        # 4. WORKSTATION STATUS + RECENT EVENTS (RIGHT COLUMN)
         # ---------------------------------------------------------------------
         log_card_outer, log_card_inner = self._create_card(
-            view,
-            title="Workstation Status & Recent Events",
-            padx=14,
-            pady=8,
+            self.bottom_split,
+            title="Workstation Status",
+            padx=16,
+            pady=14,
         )
-        log_card_outer.pack(fill="both", expand=True)
+        log_card_outer.grid(row=0, column=1, sticky="nsew")
+
+        # CPU / RAM / Disk (SSD) metrics row
+        self.ws_cpu_var = tk.StringVar(value="--")
+        self.ws_ram_var = tk.StringVar(value="--")
+        self.ws_disk_var = tk.StringVar(value="--")
+
+        metrics_row = tk.Frame(log_card_inner, bg=self.C_SURFACE_ALT, padx=10, pady=8)
+        metrics_row.pack(fill="x", pady=(0, 10))
+        for col_idx in range(3):
+            metrics_row.columnconfigure(col_idx, weight=1)
+
+        for col_idx, (m_label, m_var) in enumerate([
+            ("App RAM", self.ws_ram_var),
+            ("CPU Load", self.ws_cpu_var),
+            ("Disk Free", self.ws_disk_var),
+        ]):
+            m_box = tk.Frame(metrics_row, bg=self.C_SURFACE_ALT)
+            m_box.grid(row=0, column=col_idx, sticky="w", padx=6)
+            tk.Label(m_box, text=m_label, font=("Helvetica", 8), fg=self.C_TEXT_MUTED, bg=self.C_SURFACE_ALT).pack(anchor="w")
+            tk.Label(m_box, textvariable=m_var, font=("Helvetica", 10, "bold"), fg=self.C_TEXT_PRIMARY, bg=self.C_SURFACE_ALT).pack(anchor="w")
+
+        self._refresh_workstation_metrics()
 
         self.overview_log_text = tk.Text(
             log_card_inner,
@@ -1705,7 +2047,7 @@ class AnnotationDesktopApp(tk.Tk):
         if vals:
             target_id = vals[0]
             for label, a in self.assignment_choice_map.items():
-                if a.get("id") == target_id:
+                if str(a.get("id")) == str(target_id) and bool(a.get("_rework")) == (vals[5] == "REWORK"):
                     self.assignments_dropdown_var.set(label)
                     self._on_assignment_combobox_change()
                     break
@@ -1731,10 +2073,13 @@ class AnnotationDesktopApp(tk.Tk):
         for idx, a in enumerate(self.my_assignments_data):
             aid = str(a.get("id", ""))
             scope = str(a.get("directory_scope", "")).lower()
-            astatus = str(a.get("status", "")).lower()
+            rework_cnt = a.get("_rework_count", 0)
+            astatus_val = "REWORK" if rework_cnt else a.get("status")
+            astatus = str(astatus_val or "").lower()
             ws_path = str(a.get("workspace_path", "")).lower()
             if not query or query in aid or query in scope or query in astatus or query in ws_path:
                 tag = "even" if idx % 2 == 0 else "odd"
+                count_display = f"{rework_cnt} Rejected" if rework_cnt else a.get("allocated_count", a.get("requested_count"))
                 self.projects_tree.insert(
                     "",
                     "end",
@@ -1743,20 +2088,23 @@ class AnnotationDesktopApp(tk.Tk):
                         a.get("dataset_id"),
                         a.get("directory_scope") or "(root)",
                         a.get("workspace_path") or "(pending staging)",
-                        a.get("allocated_count", a.get("requested_count")),
-                        a.get("status"),
+                        count_display,
+                        astatus_val,
                         str(a.get("created_at", ""))[:19],
                     ),
                     tags=(tag,),
                 )
 
-    def _on_assignment_combobox_change(self, event=None) -> None:
+    def _on_assignment_combobox_change(self, event=None, *, check_rework=True) -> None:
         sel_label = self.assignments_dropdown_var.get()
         a = self.assignment_choice_map.get(sel_label)
         if not a:
             return
         self.selected_assignment = a
         aid = a.get("id")
+        if self.agent:
+            self.agent.display_assignment_id = aid
+            self.agent.display_rework = bool(a.get("_rework"))
         ds = self.datasets_lookup.get(a.get("dataset_id"), {})
         p_name = ds.get("name") or f"Dataset #{a.get('dataset_id')}"
         p_title = ds.get("title") or ""
@@ -1766,11 +2114,16 @@ class AnnotationDesktopApp(tk.Tk):
         clean_path = raw_path.replace("annotation_nas:", "").replace("ai_data_collection/test/", "")
 
         self.wf_proj_name_var.set(f"{p_name} ({p_title})" if p_title else p_name)
-        self.wf_alloc_count_var.set(f"{cnt} images")
-        self.wf_status_var.set(st)
+        rework_cnt = a.get("_rework_count", 0)
+        if rework_cnt:
+            self.wf_alloc_count_var.set(f"{rework_cnt} rejected image(s)")
+            self.wf_status_var.set("REWORK")
+        else:
+            self.wf_alloc_count_var.set(f"{cnt} images")
+            self.wf_status_var.set(st)
         self.wf_folder_var.set(clean_path or "(Staging on NAS...)")
 
-        self.central_refresh_status()
+        self.central_refresh_status(check_rework=check_rework)
 
     def refresh_assignments(self) -> None:
         if not self.agent or not self.agent.client.token:
@@ -1778,24 +2131,66 @@ class AnnotationDesktopApp(tk.Tk):
 
         def run():
             try:
-                assignments = self.agent.client.get_my_assignments()
+                assignments = self.agent.list_assignments()
                 datasets = self.agent.client.get_datasets()
                 self.datasets_lookup = {d["id"]: d for d in datasets}
-                self.my_assignments_data = assignments
 
+                hidden_statuses = {
+                    "SUBMITTED",
+                    "SUBMITTED_FOR_REVIEW",
+                    "IN_REVIEW",
+                    "PENDING_REVIEW",
+                    "REVIEW",
+                    "AWAITING_REVIEW",
+                    "REVIEW_REQUIRED",
+                    "COMPLETED",
+                    "APPROVED",
+                    "VERIFIED",
+                    "VERIFIED_COMPLETE",
+                    "DONE",
+                    "CLOSED",
+                    "CANCELLED",
+                }
+
+                visible_assignments = []
                 choices = []
                 choice_map = {}
-                for a in assignments:
-                    aid = a.get("id")
-                    ds = self.datasets_lookup.get(a.get("dataset_id"), {})
-                    p_name = ds.get("name") or f"Dataset #{a.get('dataset_id')}"
-                    p_title = ds.get("title") or ""
-                    cnt = a.get("allocated_count") or a.get("requested_count") or 0
-                    st = a.get("status") or "READY"
-                    label = f"Assignment #{aid}: {p_name}" + (f" ({p_title})" if p_title else "") + f" — {cnt} Images [{st}]"
-                    choices.append(label)
-                    choice_map[label] = a
+                for assignment in assignments:
+                    aid = assignment.get("id")
+                    st = str(assignment.get("status") or "READY").upper()
+                    if st == "CANCELLED":
+                        continue
+                    ds = self.datasets_lookup.get(assignment.get("dataset_id"), {})
+                    name = ds.get("title") or ds.get("name") or f"Dataset #{assignment.get('dataset_id')}"
+                    count = assignment.get("allocated_count") or assignment.get("requested_count") or 0
+                    if aid and st != "PREPARING":
+                        try:
+                            self.agent.sync_manifest_rework(aid)
+                        except Exception:
+                            logger.debug("Could not refresh task queues for assignment %s", aid, exc_info=True)
+                    items = self.agent.activity.items(self.agent.activity_scope, aid) if aid else []
+                    returned = [item for item in items if item["workflow"] in REWORK_WORKFLOWS]
+                    submitted = sum(item["workflow"] in ACCEPTED or item["rework_round"] > 0 for item in items)
+                    if not items and aid:
+                        submitted = self.agent.cache.get_assignment_status_summary(aid).get("SUBMITTED", 0)
 
+                    if st not in hidden_statuses and (not count or submitted < count):
+                        label = f"Assignment #{aid} · {name} · {max(0, count - submitted)} remaining [{st}]"
+                        ordinary = {**assignment, "_rework": False}
+                        visible_assignments.append(ordinary)
+                        choices.append(label)
+                        choice_map[label] = ordinary
+                    if returned:
+                        label = f"Re-annotation #{aid} · {name} · {len(returned)} returned [REWORK]"
+                        correction = {
+                            **assignment, "status": "REWORK", "_rework": True,
+                            "_rework_items": returned, "_rework_count": len(returned),
+                        }
+                        visible_assignments.append(correction)
+                        choices.append(label)
+                        choice_map[label] = correction
+
+                self.my_assignments_data = visible_assignments
                 self.assignment_choice_map = choice_map
 
                 def update():
@@ -1803,23 +2198,20 @@ class AnnotationDesktopApp(tk.Tk):
                     if choices:
                         if hasattr(self, "assignment_combobox"):
                             self.assignment_combobox["values"] = choices
-                        curr_label = self.assignments_dropdown_var.get()
-                        if curr_label not in choice_map:
-                            selected_label = choices[0]
-                            for c in choices:
-                                if "[READY]" in c or "[IN_PROGRESS]" in c:
-                                    selected_label = c
-                                    break
-                            self.assignments_dropdown_var.set(selected_label)
-                            self._on_assignment_combobox_change()
-                        else:
-                            self._on_assignment_combobox_change()
-                        self.selected_assign_info_var.set(f"Loaded {len(assignments)} assignments from Central Server.")
+                        selected = self.selected_assignment or {}
+                        selected_label = next((label for label, task in choice_map.items()
+                                               if task["id"] == selected.get("id")
+                                               and task["_rework"] == bool(selected.get("_rework"))), choices[0])
+                        self.assignments_dropdown_var.set(selected_label)
+                        self._on_assignment_combobox_change()
+                        self.selected_assign_info_var.set(f"Loaded {len(visible_assignments)} active task(s) from Central Server.")
                     else:
                         if hasattr(self, "assignment_combobox"):
                             self.assignment_combobox["values"] = ["No assignments currently allocated"]
                         self.assignments_dropdown_var.set("No assignments currently allocated")
                         self.selected_assignment = None
+                        self.agent.display_assignment_id = None
+                        self.agent.display_rework = False
                         self.wf_proj_name_var.set("None")
                         self.wf_alloc_count_var.set("0 images")
                         self.wf_status_var.set("No task")
@@ -1898,6 +2290,9 @@ class AnnotationDesktopApp(tk.Tk):
         self.central_log_text.tag_configure("error", foreground=self.C_DANGER)
 
     def central_log(self, text: str) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            self.safe_after(0, self.central_log, text)
+            return
         stamp = time.strftime("%H:%M:%S")
         tag = "info"
         if "✓" in text or "success" in text.lower() or "complete" in text.lower():
@@ -2180,6 +2575,7 @@ class AnnotationDesktopApp(tk.Tk):
             self.sidebar_user_lbl.configure(text=username)
             self.sidebar_status_lbl.configure(text="● Online", fg="#22C55E")
             self.connection_pill_var.set(f"● Connected ({username})")
+            self._load_cached_workspaces()
             self.switch_view("overview")
             self.refresh_assignments()
             self.central_refresh_status()
@@ -2188,6 +2584,35 @@ class AnnotationDesktopApp(tk.Tk):
             self.is_logged_in = False
             self.user_badge_var.set("Not Logged In")
             self.switch_view("login")
+
+    def _load_cached_workspaces(self) -> None:
+        """Restore editable assignments before the server is reachable."""
+        choices = {}
+        scope = self.agent.activity_scope
+        for record in self.agent.activity.assignments(scope):
+            aid = record["assignment_id"]
+            status = record["assignment_status"]
+            task = {
+                "id": aid, "dataset_id": record["project_id"], "status": status,
+                "allocated_count": record["total_count"], "lease_generation": record["lease_generation"],
+            }
+            items = self.agent.activity.items(scope, aid)
+            pending = [item for item in items if item["workflow"] in REWORK_WORKFLOWS]
+            if status in {"READY", "IN_PROGRESS", "REWORK"} and self.agent.workspace_for(aid).is_dir():
+                if any(item["workflow"] not in ACCEPTED and not item["rework_round"] for item in items):
+                    choices[f"Assignment #{aid} · Project #{record['project_id']} (cached)"] = {
+                        **task, "_rework": False,
+                    }
+            if pending:
+                choices[f"Re-annotation #{aid} · Project #{record['project_id']} (cached)"] = {
+                    **task, "status": "REWORK", "_rework": True, "_rework_items": pending,
+                    "_rework_count": len(pending),
+                }
+        if choices:
+            self.assignment_choice_map = choices
+            self.assignment_combobox["values"] = tuple(choices)
+            self.assignments_dropdown_var.set(next(iter(choices)))
+            self._on_assignment_combobox_change(check_rework=False)
 
     def central_login(self) -> None:
         if not self.agent:
@@ -2213,6 +2638,7 @@ class AnnotationDesktopApp(tk.Tk):
 
         def run():
             try:
+                self.agent.client.token = None
                 self.agent.server_url = server_url
                 self.agent.client.base_url = server_url
                 self.agent.login(username, password)
@@ -2252,6 +2678,7 @@ class AnnotationDesktopApp(tk.Tk):
     def central_logout(self) -> None:
         if self.agent:
             self.agent.client.token = None
+            self.agent.display_assignment_id = None
             if self.agent.token_file.exists():
                 self.agent.token_file.unlink(missing_ok=True)
         self.is_logged_in = False
@@ -2267,7 +2694,7 @@ class AnnotationDesktopApp(tk.Tk):
         self.switch_view("login")
         self.central_log("Logged out.")
 
-    def central_refresh_status(self) -> None:
+    def central_refresh_status(self, check_rework: bool = True) -> None:
         if not self.agent or not self.agent.client.token:
             self.central_auth_status_var.set("○ Not logged in.")
             self.connection_pill_var.set("○ Not Logged In")
@@ -2281,52 +2708,60 @@ class AnnotationDesktopApp(tk.Tk):
 
         def run():
             try:
-                active = self.selected_assignment or self.agent.get_active_assignment()
+                selected = self.selected_assignment
+                active = selected or self.agent.get_active_assignment()
 
-                # Local workspace file count (case-insensitive & recursive)
-                curr_dir = Path(self.agent.current_dir)
-                img_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
-                total_imgs = 0
-                total_jsons = 0
-                if curr_dir.exists():
-                    for f in curr_dir.rglob("*"):
-                        if f.is_file():
-                            suf = f.suffix.lower()
-                            if suf in img_exts:
-                                total_imgs += 1
-                            elif suf == ".json":
-                                total_jsons += 1
+                rework = bool((active or {}).get("_rework"))
+                if active:
+                    aid = active["id"]
+                    if check_rework:
+                        try:
+                            self.agent.sync_manifest_rework(aid)
+                        except Exception:
+                            logger.debug("Could not refresh task queues for assignment %s", aid, exc_info=True)
 
                 if active:
-                    aid = active.get("id")
-                    count = active.get("allocated_count", active.get("requested_count", 0))
+                    aid = active["id"]
+                    workspace = self.agent.workspace_for(aid, rework=rework)
+                    items = self.agent.activity.items(self.agent.activity_scope, aid)
+                    if items:
+                        eligible = [item for item in items if item["workflow"] not in ACCEPTED
+                                    and (item["workflow"] in REWORK_WORKFLOWS) == rework]
+                        paths = list(mapped_images(workspace, eligible))
+                        total_imgs = len(paths)
+                        total_jsons = sum(sidecar.is_file() for _, _, sidecar in paths)
+                    else:
+                        total_imgs, total_jsons = self._fast_count_workspace(str(workspace))
+                    rework_items = [item for item in items if item["workflow"] in REWORK_WORKFLOWS] if rework else []
+                    count = len(rework_items) if rework else active.get("allocated_count", active.get("requested_count", 0))
                     status_text = active.get("status", "READY")
                     raw_nas_path = active.get("workspace_path") or ""
                     nas_path = raw_nas_path.replace("annotation_nas:", "").replace("ai_data_collection/test/", "")
-                    assign_summary = f"Assignment #{aid} ({status_text}) — {count} images"
-
-                    # Query local database cache for submitted items count
-                    submitted_in_db = 0
-                    if getattr(self, "agent", None) and aid:
-                        try:
-                            summary = self.agent.cache.get_assignment_status_summary(aid)
-                            submitted_in_db = summary.get("SUBMITTED", 0)
-                        except Exception:
-                            pass
+                    if rework:
+                        submitted_in_db = 0
+                    elif items:
+                        submitted_in_db = sum(item["workflow"] in ACCEPTED or item["rework_round"] > 0 for item in items)
+                    else:
+                        submitted_in_db = self.agent.cache.get_assignment_status_summary(aid).get("SUBMITTED", 0)
                 else:
                     aid = None
                     count = 0
+                    total_imgs = total_jsons = 0
                     status_text = "NONE"
                     nas_path = ""
-                    assign_summary = "No assignment selected or loaded."
                     submitted_in_db = 0
+                    rework_items = []
 
-                # Progress percentage based on allocated count and all completed images
+                review_mode = rework or bool(aid and self.agent.review.has_existing_labels(self.agent.activity_scope, aid))
+
+                # Progress percentage based on rework count (if returned) or allocated count
                 target_count = count if count > 0 else (total_imgs + submitted_in_db)
-                total_completed = submitted_in_db + total_jsons
+                total_completed = min(submitted_in_db, target_count)
                 pct = (total_completed / target_count * 100) if target_count > 0 else 0
 
                 def update_ui():
+                    if self.selected_assignment is not selected:
+                        return
                     self.central_auth_status_var.set(f"● Connected as '{username}' to {self.agent.server_url}")
                     self.connection_pill_var.set(f"● Connected ({username})")
                     if hasattr(self, "conn_pill"):
@@ -2335,8 +2770,8 @@ class AnnotationDesktopApp(tk.Tk):
                     self.sidebar_status_lbl.configure(text="● Online", fg="#22C55E")
 
                     # Sequential workflow counts
-                    self.wf_workspace_var.set(f"{total_imgs} images in local batch | {total_jsons} labeled | {submitted_in_db} submitted to server")
-                    self.wf_annotate_count_var.set(f"{total_completed} / {target_count} images completed ({pct:.0f}%)")
+                    self.wf_workspace_var.set(f"{total_imgs} images in local batch | {total_jsons} JSON files saved | {submitted_in_db} submitted to server")
+                    self.wf_annotate_count_var.set(f"{total_completed} / {target_count} images submitted ({pct:.0f}%)")
                     if hasattr(self, "wf_progress_bar"):
                         self.wf_progress_bar.configure(value=pct)
 
@@ -2350,6 +2785,8 @@ class AnnotationDesktopApp(tk.Tk):
                         status_text=status_text,
                         nas_path=nas_path,
                         submitted_in_db=submitted_in_db,
+                        rework_items=rework_items,
+                        review_mode=review_mode,
                     )
 
                 self.safe_after(0, update_ui)
@@ -2362,59 +2799,81 @@ class AnnotationDesktopApp(tk.Tk):
 
         threading.Thread(target=run, daemon=True).start()
 
+    def _on_app_close(self) -> None:
+        """Stop background polling cleanly on application exit."""
+        if getattr(self, "nas_status_service", None) is not None:
+            try:
+                self.nas_status_service.stop_polling()
+            except Exception:
+                pass
+        if self.agent:
+            self.agent.activity_service.stop()
+        self.destroy()
+
+    def _trigger_nas_refresh(self) -> None:
+        if getattr(self, "nas_status_service", None) is not None:
+            self.nas_status_service.trigger_refresh()
+        else:
+            threading.Thread(target=self.check_nas_connection, daemon=True).start()
+
+    def _on_nas_status_update(self, snap: Any) -> None:
+        self.safe_after(0, self._apply_nas_status_ui, snap)
+
+    def _apply_nas_status_ui(self, snap: Any) -> None:
+        state = getattr(snap, "state", "UNKNOWN")
+        last_checked = getattr(snap, "last_checked", None)
+        stale = bool(getattr(snap, "stale", False))
+        error_msg = getattr(snap, "error", "") or ""
+
+        self.nas_status_state = state
+        self.is_nas_connected = (state == "CONNECTED")
+
+        suffix = ""
+        if last_checked:
+            suffix += f" ({last_checked})"
+        if stale:
+            suffix += " [stale]"
+
+        if state == "CONNECTED":
+            self.nas_pill_var.set(f"● NAS: Connected{suffix}")
+            if hasattr(self, "nas_pill"):
+                self.nas_pill.configure(fg=self.C_SUCCESS_TEXT, bg=self.C_SUCCESS_LIGHT)
+            if hasattr(self, "nas_alert_frame") and self.nas_alert_frame.winfo_ismapped():
+                self.nas_alert_frame.pack_forget()
+        elif state == "DEGRADED":
+            self.nas_pill_var.set(f"● NAS: Access Warning{suffix}")
+            if hasattr(self, "nas_pill"):
+                self.nas_pill.configure(fg=self.C_WARNING_TEXT, bg=self.C_WARNING_LIGHT)
+            err_hint = f" ({error_msg})" if error_msg else ""
+            self.nas_alert_var.set(f"NAS access degraded.{err_hint} Transfers may be slower or interrupted.")
+            if hasattr(self, "nas_alert_frame") and not self.nas_alert_frame.winfo_ismapped():
+                if hasattr(self, "views_container"):
+                    self.nas_alert_frame.pack(fill="x", padx=20, pady=(10, 0), before=self.views_container)
+        elif state == "DISCONNECTED":
+            self.nas_pill_var.set(f"● NAS: Disconnected{suffix}")
+            if hasattr(self, "nas_pill"):
+                self.nas_pill.configure(fg=self.C_DANGER, bg=self.C_DANGER_LIGHT)
+            err_hint = f" ({error_msg})" if error_msg else ""
+            self.nas_alert_var.set(
+                f"Cannot reach NAS remote storage.{err_hint} "
+                "Downloading images and submitting annotations are temporarily paused. Please check your network connection."
+            )
+            if hasattr(self, "nas_alert_frame") and not self.nas_alert_frame.winfo_ismapped():
+                if hasattr(self, "views_container"):
+                    self.nas_alert_frame.pack(fill="x", padx=20, pady=(10, 0), before=self.views_container)
+        else:  # UNKNOWN
+            self.nas_pill_var.set(f"● NAS: Status Unavailable{suffix}")
+            if hasattr(self, "nas_pill"):
+                self.nas_pill.configure(fg=self.C_TEXT_MUTED, bg=self.C_SURFACE_ALT)
+            if hasattr(self, "nas_alert_frame") and self.nas_alert_frame.winfo_ismapped():
+                self.nas_alert_frame.pack_forget()
+
     def check_nas_connection(self, notify_gui: bool = True) -> bool:
-        """Checks NAS connectivity via the central agent and updates the top bar pill and alert banner."""
-        if not self.agent or not self.agent.client.token:
-            return True
-        try:
-            res = self.agent.get_nas_status()
-            connected = bool(res.get("connected", False))
-            error_msg = res.get("error", "")
-            self.is_nas_connected = connected
-
-            def update_ui():
-                if connected:
-                    self.nas_pill_var.set("● NAS: Connected")
-                    if hasattr(self, "nas_pill"):
-                        self.nas_pill.configure(
-                            fg=self.C_SUCCESS_TEXT,
-                            bg=self.C_SUCCESS_LIGHT,
-                        )
-                    if hasattr(self, "nas_alert_frame") and self.nas_alert_frame.winfo_ismapped():
-                        self.nas_alert_frame.pack_forget()
-                else:
-                    self.nas_pill_var.set("● NAS: Disconnected")
-                    if hasattr(self, "nas_pill"):
-                        self.nas_pill.configure(
-                            fg=self.C_DANGER,
-                            bg=self.C_DANGER_LIGHT,
-                        )
-                    err_hint = f" ({error_msg})" if error_msg else ""
-                    self.nas_alert_var.set(
-                        f"Cannot reach NAS remote storage.{err_hint} "
-                        "Downloading images and submitting annotations are temporarily paused. Please check your network connection."
-                    )
-                    if hasattr(self, "nas_alert_frame") and not self.nas_alert_frame.winfo_ismapped():
-                        if hasattr(self, "views_container"):
-                            self.nas_alert_frame.pack(fill="x", padx=20, pady=(10, 0), before=self.views_container)
-
-            self.safe_after(0, update_ui)
-            return connected
-        except Exception as exc:
-            self.is_nas_connected = False
-            def update_err():
-                self.nas_pill_var.set("● NAS: Unreachable")
-                if hasattr(self, "nas_pill"):
-                    self.nas_pill.configure(
-                        fg=self.C_DANGER,
-                        bg=self.C_DANGER_LIGHT,
-                    )
-                self.nas_alert_var.set(f"Cannot reach NAS storage: {exc}")
-                if hasattr(self, "nas_alert_frame") and not self.nas_alert_frame.winfo_ismapped():
-                    if hasattr(self, "views_container"):
-                        self.nas_alert_frame.pack(fill="x", padx=20, pady=(10, 0), before=self.views_container)
-            self.safe_after(0, update_err)
-            return False
+        """Retrieve latest NAS connectivity via the shared CentralNasStatusService."""
+        if getattr(self, "nas_status_service", None) is not None:
+            snap = self.nas_status_service.fetch_once()
+            return bool(snap.is_connected)
+        return True
 
     def _update_workflow_state(
         self,
@@ -2426,8 +2885,34 @@ class AnnotationDesktopApp(tk.Tk):
         status_text: str = "READY",
         nas_path: str = "",
         submitted_in_db: int = 0,
+        rework_items: Optional[List[Dict[str, Any]]] = None,
+        review_mode: bool = False,
     ) -> None:
         """Determines the exact next action for non-technical annotators and highlights it on the unified action stage."""
+        rework_items = rework_items or []
+
+        # Populate and show/hide the Admin Rework Banner
+        if self.__dict__.get("rework_banner_outer") is not None and self.__dict__.get("rework_list_text") is not None:
+            if rework_items:
+                lines = []
+                for it in rework_items:
+                    fname = Path(str(it.get("relative_path") or "")).name or f"file #{it.get('file_id')}"
+                    reason = (it.get("rejection_reason") or "").strip() or "Returned for correction"
+                    lines.append(f"• {fname} — Note: {reason}")
+                self.rework_list_text.configure(state="normal")
+                self.rework_list_text.delete("1.0", tk.END)
+                self.rework_list_text.insert("1.0", "\n".join(lines))
+                self.rework_list_text.configure(state="disabled")
+                if not self.rework_banner_outer.winfo_ismapped():
+                    anchor_widget = self.__dict__.get("bottom_split") or self.__dict__.get("action_card_outer")
+                    if anchor_widget is not None:
+                        self.rework_banner_outer.pack(fill="x", pady=(0, 10), before=anchor_widget)
+                    else:
+                        self.rework_banner_outer.pack(fill="x", pady=(0, 10))
+            else:
+                if self.rework_banner_outer.winfo_ismapped():
+                    self.rework_banner_outer.pack_forget()
+
         # Reset all 4 stepper labels to neutral
         for idx, lbl in enumerate(self.step_labels):
             lbl.configure(fg=self.C_TEXT_MUTED, bg="#F1F5F9")
@@ -2435,6 +2920,10 @@ class AnnotationDesktopApp(tk.Tk):
         # Hide step 2 widget frame by default
         if self.__dict__.get("step2_widget_frame") is not None:
             self.step2_widget_frame.pack_forget()
+
+        self.review_handoff_controls.pack_forget()
+        self.btn_resume_review.pack(side="left", padx=(0, 8), before=self.btn_checked_submit)
+        self.btn_secondary_action.pack(side="left")
 
         if not aid:
             self.hero_tag_var.set("WAITING FOR ASSIGNMENT")
@@ -2467,8 +2956,29 @@ class AnnotationDesktopApp(tk.Tk):
             self.current_workflow_step = 1
             return
 
+        if total_imgs:
+            self.review_handoff_controls.pack(fill="x", pady=(4, 6), before=self.wf_status_lbl)
+        else:
+            self.review_handoff_controls.pack_forget()
+
         # Normal Ready or In Progress
-        if total_imgs == 0:
+        if total_imgs == 0 or (rework_items and total_imgs > len(rework_items)):
+            if rework_items:
+                self.current_workflow_step = 1
+                self.step_labels[0].configure(text=f"● 1. Download ({len(rework_items)})", fg="#FFFFFF", bg=self.C_DANGER)
+                if self.__dict__.get("action_card_outer") is not None:
+                    self.action_card_outer.configure(highlightbackground=self.C_DANGER)
+                self.hero_tag_var.set("REWORK REQUIRED — ADMIN RETURNED IMAGES")
+                self.wf_next_title_var.set(f"Step 1: Download {len(rework_items)} Returned Image(s) for Correction")
+                self.wf_next_desc_var.set(
+                    "An admin returned one or more images with review notes above. "
+                    "Click below to download the returned image(s), fix the labels in XAnyLabeling, and resubmit."
+                )
+                self.wf_next_action_btn_text.set(f" 1. Download {len(rework_items)} Returned Image(s)")
+                self.btn_main_action.configure(command=self.central_fetch, state="normal", bg=self.C_DANGER)
+                self.wf_fetch_status_var.set(f"Rework required: {len(rework_items)} returned image(s) ready to download")
+                return
+
             if submitted_in_db >= count and count > 0:
                 # Entire assignment completed!
                 self.current_workflow_step = 4
@@ -2479,12 +2989,12 @@ class AnnotationDesktopApp(tk.Tk):
 
                 if self.__dict__.get("action_card_outer") is not None:
                     self.action_card_outer.configure(highlightbackground=self.C_SUCCESS)
-                self.hero_tag_var.set("ALL BATCHES COMPLETE — 100% DONE")
-                self.wf_next_title_var.set(f"Assignment #{aid} 100% Finished ({count}/{count} Completed)")
-                self.wf_next_desc_var.set(f"All {count} images in this assignment are fully completed, verified, and saved to NAS! You can choose another assignment above.")
+                self.hero_tag_var.set("ALL BATCHES SUBMITTED")
+                self.wf_next_title_var.set(f"Assignment #{aid} Submitted ({count}/{count} Images)")
+                self.wf_next_desc_var.set(f"All {count} images in this assignment have been submitted. Open Annotation Activity to see the review status.")
                 self.wf_next_action_btn_text.set("✓ All Batches Finished")
                 self.btn_main_action.configure(state="disabled", bg=self.C_SUCCESS)
-                self.wf_fetch_status_var.set(f"All {count} images in this assignment are complete!")
+                self.wf_fetch_status_var.set(f"All {count} images in this assignment are submitted.")
                 return
 
             elif submitted_in_db > 0 and submitted_in_db < count:
@@ -2501,10 +3011,10 @@ class AnnotationDesktopApp(tk.Tk):
                     self.action_card_outer.configure(highlightbackground=self.C_PRIMARY)
                 self.hero_tag_var.set("STEP 1 OF 4 — DOWNLOAD NEXT BATCH")
                 self.wf_next_title_var.set(f"Step 1: Download Next Batch ({next_batch_size} of {rem_in_assign} Remaining)")
-                self.wf_next_desc_var.set(f"You completed {submitted_in_db} / {count} images so far! Click below to download the next batch of {next_batch_size} images to your computer.")
+                self.wf_next_desc_var.set(f"You submitted {submitted_in_db} / {count} images. Download the next {next_batch_size} images to continue.")
                 self.wf_next_action_btn_text.set(f"1. Download Next Batch ({next_batch_size})")
                 self.btn_main_action.configure(command=self.central_fetch, state="normal", bg=self.C_PRIMARY)
-                self.wf_fetch_status_var.set(f"Ready to download next {next_batch_size} images ({submitted_in_db}/{count} completed)")
+                self.wf_fetch_status_var.set(f"Ready to download next {next_batch_size} images ({submitted_in_db}/{count} submitted)")
                 return
 
             else:
@@ -2526,42 +3036,63 @@ class AnnotationDesktopApp(tk.Tk):
                 self.wf_fetch_status_var.set(f"Ready to download {first_batch_size} images from NAS")
                 return
 
-        elif total_jsons < total_imgs:
-            # Step 2: Annotate
+        elif total_jsons < total_imgs or rework_items or review_mode:
+            # Step 2: Annotate (always show Step 2 for rework items so user can open XAnyLabeling to fix them)
             self.current_workflow_step = 2
             pct = (total_jsons / total_imgs * 100) if total_imgs > 0 else 0
             self.step_labels[0].configure(text=f"✓ 1. Downloaded ({total_imgs})", fg="#15803D", bg="#DCFCE7")
             self.step_labels[1].configure(text=f"● 2. Annotating ({pct:.0f}%)", fg="#FFFFFF", bg=self.C_PRIMARY)
 
             if self.__dict__.get("action_card_outer") is not None:
-                self.action_card_outer.configure(highlightbackground=self.C_PRIMARY)
-            self.hero_tag_var.set("STEP 2 OF 4 — DRAW LABELS IN XANYLABELING")
-            self.wf_next_title_var.set(f"Step 2: Label in XAnyLabeling ({total_jsons}/{total_imgs} Labeled — {pct:.0f}%)")
-            self.wf_next_desc_var.set("Click '2. Open XAnyLabeling Tool' to launch the annotation software. Draw labels and press Ctrl+S in the tool to save. Progress auto-detects in real-time.")
+                self.action_card_outer.configure(highlightbackground=self.C_DANGER if rework_items else self.C_PRIMARY)
+            if rework_items:
+                self.hero_tag_var.set(f"REWORK STEP 2 OF 4 — FIX {len(rework_items)} RETURNED IMAGE(S)")
+            else:
+                self.hero_tag_var.set("STEP 2 OF 4 — DRAW LABELS IN XANYLABELING")
+            self.wf_next_title_var.set(f"Step 2: Label in XAnyLabeling ({total_jsons}/{total_imgs} JSONs Saved — {pct:.0f}%)")
+            self.wf_next_desc_var.set(
+                "Save labels with Ctrl+S. Press Ctrl+Alt+K to mark the current image and earlier images "
+                "with saved annotations as checked."
+            )
             self.wf_next_action_btn_text.set("2. Open XAnyLabeling Tool")
-            self.btn_main_action.configure(command=self.central_launch_xany, state="normal", bg=self.C_PRIMARY)
+            self.btn_resume_review.pack_forget()
+            if review_mode:
+                self.btn_secondary_action.pack_forget()
+                self.wf_next_title_var.set("Correct Returned Annotations" if rework_items else "Review Existing Annotations")
+                self.wf_next_desc_var.set(
+                    "Review images in order. Press Ctrl+Alt+K at the last image you reviewed to mark "
+                    "the range through that image. Submit Checked Images when you finish."
+                )
+                self.wf_next_action_btn_text.set("Resume X-AnyLabeling")
+            self.btn_main_action.configure(command=self.central_launch_xany, state="normal", bg=self.C_DANGER if rework_items else self.C_PRIMARY)
 
             if self.__dict__.get("step2_widget_frame") is not None:
-                self.step2_widget_frame.pack(side="left")
+                if self.__dict__.get("wf_status_lbl") is not None:
+                    self.step2_widget_frame.pack(fill="x", pady=(4, 6), before=self.wf_status_lbl)
+                else:
+                    self.step2_widget_frame.pack(fill="x", pady=(4, 6))
 
             rem = total_imgs - total_jsons
-            self.wf_fetch_status_var.set(f"{total_jsons} / {total_imgs} images labeled ({rem} remaining in current batch)")
+            self.wf_fetch_status_var.set(f"{total_jsons} / {total_imgs} JSON files saved ({rem} remaining in current batch)")
 
         elif not is_synced:
             # Step 3: Submit Work
             self.current_workflow_step = 3
             self.step_labels[0].configure(text=f"✓ 1. Downloaded ({total_imgs})", fg="#15803D", bg="#DCFCE7")
-            self.step_labels[1].configure(text="✓ 2. All Labeled (100%)", fg="#15803D", bg="#DCFCE7")
+            self.step_labels[1].configure(text="✓ 2. JSON Files Saved", fg="#15803D", bg="#DCFCE7")
             self.step_labels[2].configure(text="● 3. Submit Work", fg="#FFFFFF", bg=self.C_SUCCESS)
 
             if self.__dict__.get("action_card_outer") is not None:
-                self.action_card_outer.configure(highlightbackground=self.C_SUCCESS)
-            self.hero_tag_var.set("STEP 3 OF 4 — SUBMIT WORK TO SERVER & NAS")
-            self.wf_next_title_var.set(f"Step 3: All Images Labeled! Submit Work ({total_jsons} Ready)")
-            self.wf_next_desc_var.set("All images in this batch are labeled. Click below to validate, create local backups, and save your annotations to the server and NAS.")
+                self.action_card_outer.configure(highlightbackground=self.C_DANGER if rework_items else self.C_SUCCESS)
+            if rework_items:
+                self.hero_tag_var.set(f"REWORK STEP 3 OF 4 — SUBMIT {len(rework_items)} FIXED IMAGE(S)")
+            else:
+                self.hero_tag_var.set("STEP 3 OF 4 — SUBMIT WORK TO SERVER & NAS")
+            self.wf_next_title_var.set(f"Step 3: Submit Work ({total_jsons} JSON Files Saved)")
+            self.wf_next_desc_var.set("Each image in this batch has a saved JSON file. Submit the annotations to create local backups and send the work for review.")
             self.wf_next_action_btn_text.set("3. Submit Work to Server & NAS")
             self.btn_main_action.configure(command=self.central_sync, state="normal", bg=self.C_SUCCESS)
-            self.wf_fetch_status_var.set(f"Ready to submit {total_jsons} completed annotations")
+            self.wf_fetch_status_var.set(f"{total_jsons} saved annotation files available for submission")
 
         else:
             # Step 4: Clean Workspace & Finish
@@ -2580,43 +3111,91 @@ class AnnotationDesktopApp(tk.Tk):
             self.btn_main_action.configure(command=self.central_clean, state="normal", bg=self.C_WARNING)
             self.wf_fetch_status_var.set("✓ Submitted & verified on NAS. Click above to clean up.")
 
+    def _refresh_workstation_metrics(self) -> None:
+        """Update lightweight App RAM, CPU load, and Disk Free readouts (Linux & macOS)."""
+        try:
+            if hasattr(os, "getloadavg"):
+                load1 = os.getloadavg()[0]
+                cores = os.cpu_count() or 1
+                cpu_pct = min(100, max(1, int((load1 / cores) * 100)))
+                self.ws_cpu_var.set(f"{cpu_pct}%")
+            else:
+                self.ws_cpu_var.set("OK")
+        except Exception:
+            self.ws_cpu_var.set("--")
+
+        try:
+            import resource
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            # macOS reports ru_maxrss in bytes; Linux reports in KiB
+            rss_mb = rss / (1024 * 1024) if sys.platform == "darwin" else rss / 1024
+            self.ws_ram_var.set(f"{rss_mb:.0f} MB")
+        except Exception:
+            self.ws_ram_var.set("--")
+
+        try:
+            root_path = Path(self.agent.current_dir) if getattr(self, "agent", None) else Path.home()
+            if not root_path.exists():
+                root_path = Path.home()
+            du = shutil.disk_usage(root_path)
+            free_gb = du.free / (1024 ** 3)
+            self.ws_disk_var.set(f"{free_gb:.0f} GB free")
+        except Exception:
+            self.ws_disk_var.set("--")
+
     def _start_workspace_watcher(self) -> None:
-        """Lightweight live watcher that auto-detects annotations saved in XAnyLabeling in real time."""
+        """Lightweight live watcher that auto-detects annotations saved in XAnyLabeling."""
         self._last_watched_imgs = -1
         self._last_watched_jsons = -1
         self._schedule_workspace_tick()
 
     def _schedule_workspace_tick(self) -> None:
-        self.safe_after(2000, self._workspace_watcher_tick)
+        self.safe_after(5000, self._workspace_watcher_tick)
+
+    def _refresh_activity_view(self) -> None:
+        if self.current_view == "activity":
+            self.activity_view.refresh()
+        self.safe_after(2000, self._refresh_activity_view)
+
+    @staticmethod
+    def _fast_count_workspace(root: str) -> Tuple[int, int]:
+        img_exts = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
+        img_count = 0
+        json_count = 0
+        stack = [root]
+        while stack:
+            d = stack.pop()
+            try:
+                with os.scandir(d) as it:
+                    for entry in it:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            name_l = entry.name.lower()
+                            if name_l.endswith(".json"):
+                                json_count += 1
+                            elif name_l.endswith(img_exts):
+                                img_count += 1
+            except OSError:
+                continue
+        return img_count, json_count
 
     def _workspace_watcher_tick(self) -> None:
         try:
             if getattr(self, "is_logged_in", False) and getattr(self, "agent", None):
-                curr_dir = Path(self.agent.current_dir)
-                if curr_dir.exists():
-                    img_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
-                    img_count = 0
-                    json_count = 0
-                    for f in curr_dir.rglob("*"):
-                        if f.is_file():
-                            suf = f.suffix.lower()
-                            if suf in img_exts:
-                                img_count += 1
-                            elif suf == ".json":
-                                json_count += 1
-
+                curr_dir = str(self.agent.current_dir)
+                if os.path.isdir(curr_dir):
+                    img_count, json_count = self._fast_count_workspace(curr_dir)
                     if img_count != self._last_watched_imgs or json_count != self._last_watched_jsons:
                         self._last_watched_imgs = img_count
                         self._last_watched_jsons = json_count
-                        self.central_refresh_status()
+                        self.central_refresh_status(check_rework=False)
         except Exception:
             pass
         finally:
             self._nas_tick_counter = getattr(self, "_nas_tick_counter", 0) + 1
-            if self._nas_tick_counter >= 15:  # Check NAS every 30s (15 * 2s) to prevent NAS traffic
-                self._nas_tick_counter = 0
-                if getattr(self, "is_logged_in", False) and getattr(self, "agent", None):
-                    threading.Thread(target=self.check_nas_connection, daemon=True).start()
+            if self._nas_tick_counter % 6 == 0:  # Refresh metrics every 30s
+                self._refresh_workstation_metrics()
             self._schedule_workspace_tick()
 
     def _on_global_return_key(self, event=None) -> None:
@@ -2634,11 +3213,10 @@ class AnnotationDesktopApp(tk.Tk):
             self.switch_view("login")
             return
 
-        if not self.is_nas_connected:
+        if getattr(self, "nas_status_state", "UNKNOWN") == "DISCONNECTED":
             messagebox.showwarning(
                 "NAS Disconnected",
-                "Cannot download images: NAS storage is unreachable.\n\n"
-                "Please verify your network connection to the NAS and click 'Re-check NAS Connection' before continuing.",
+                "Cannot download images: NAS storage is unreachable.",
             )
             return
 
@@ -2648,7 +3226,11 @@ class AnnotationDesktopApp(tk.Tk):
             return
 
         aid = active["id"]
-        total_alloc = active.get("allocated_count", active.get("requested_count", 0))
+        rework = bool(active.get("_rework"))
+        if not self.selected_assignment:
+            self.agent.display_assignment_id = aid
+            self.agent.display_rework = rework
+        total_alloc = active.get("_rework_count", 0) if rework else active.get("allocated_count", active.get("requested_count", 0))
         if hasattr(self, "btn_wf_fetch"):
             self.btn_wf_fetch.configure(state="disabled", text="Downloading...")
         self.wf_fetch_status_var.set(f"Downloading assigned images (0 / {total_alloc})...")
@@ -2664,14 +3246,19 @@ class AnnotationDesktopApp(tk.Tk):
 
         def run():
             try:
-                count = self.agent.fetch_batch(aid, limit=None, progress_callback=on_progress)
+                count = self.agent.fetch_batch(aid, progress_callback=on_progress, rework=rework)
                 self.last_sync_success = False
                 self.safe_after(0, self.central_refresh_status)
 
                 def on_done():
+                    if (self.agent.display_assignment_id, self.agent.display_rework) != (aid, rework):
+                        return
+                    if count == 0:
+                        messagebox.showinfo("Download Assignment", "This task has no images left to download.")
+                        return
                     open_now = messagebox.askyesno(
                         "Download Complete",
-                        f"Successfully downloaded all {count} images in one batch!\n\nWould you like to open the XAnyLabeling annotation tool now?",
+                        f"{count} images are now available in this workspace.\n\nWould you like to open X-AnyLabeling?",
                     )
                     if open_now:
                         self.central_launch_xany()
@@ -2690,20 +3277,22 @@ class AnnotationDesktopApp(tk.Tk):
     def central_launch_xany(self) -> None:
         if not self.agent:
             return
-        curr_dir = Path(self.agent.current_dir)
+        aid = (self.selected_assignment or {}).get("id") or self.agent.display_assignment_id
+        rework = self.agent.display_rework
+        curr_dir = self.agent.workspace_for(aid, rework=rework)
         curr_dir.mkdir(parents=True, exist_ok=True)
 
         self.central_log(f"Opening XAnyLabeling on workspace: {curr_dir}")
-        proc = self.agent.launch_xanylabeling()
+        proc = self.agent.launch_xanylabeling(aid, rework=rework)
         if proc:
-            self.central_log(f"XAnyLabeling running (PID: {proc.pid}). Annotate images and press Ctrl+S to save.")
+            self.central_log(f"X-AnyLabeling running (PID: {proc.pid}).")
 
             def wait_for_exit(p):
                 try:
                     p.wait()
                 except Exception:
                     pass
-                self.safe_after(0, self._on_xanylabeling_closed)
+                self.safe_after(0, self._on_xanylabeling_closed, aid, rework)
 
             threading.Thread(target=wait_for_exit, args=(proc,), daemon=True).start()
         else:
@@ -2712,24 +3301,120 @@ class AnnotationDesktopApp(tk.Tk):
                 "Could not launch XAnyLabeling.\nPlease ensure XAnyLabeling is installed in ~/xanylabeling-venv-new or your environment.",
             )
 
-    def _on_xanylabeling_closed(self) -> None:
-        self.central_log("[i] XAnyLabeling was closed. Refreshing local annotations...")
-        self.central_refresh_status()
+    def _on_xanylabeling_closed(self, assignment_id=None, rework=False) -> None:
+        self.central_log("[i] X-AnyLabeling was closed.")
+        self.central_refresh_status(check_rework=False)
+        if assignment_id is not None:
+            self.central_review_handoff(assignment_id, on_close=True, rework=rework)
 
-        if not self.agent:
+    @staticmethod
+    def _daily_review_text(report):
+        unknown = report["reviewed"] - report["edited"] - report["unchanged"]
+        text = (
+            f'Today: {report["reviewed"]} checked · {report["edited"]} labels changed or added'
+            f' · {report["unchanged"]} accepted as-is'
+        )
+        if unknown:
+            text += f" · {unknown} without a comparison baseline"
+        return (
+            text + f'\nSubmitted for validation today: {report["submitted"]}'
+            f'\nRemaining: {report["remaining"]} '
+            f'({report["local_remaining"]} on this computer, {report["not_downloaded"]} to download)'
+        )
+
+    def central_review_handoff(self, assignment_id=None, *, on_close=False, rework=None) -> None:
+        agent = self.agent
+        assignment_id = assignment_id or (self.selected_assignment or {}).get("id")
+        if rework is None:
+            rework = bool((self.selected_assignment or {}).get("_rework"))
+        if not agent or not agent.client.token or not assignment_id:
             return
-        curr_dir = Path(self.agent.current_dir)
-        jsons = [f for f in curr_dir.rglob("*.json") if f.is_file()]
-        if jsons:
-            self.central_log(f"✓ Found {len(jsons)} saved annotation(s). Ready to sync with server.")
-            sync_now = messagebox.askyesno(
-                "Sync Annotations to Web & NAS",
-                f"Annotation session finished!\n\n"
-                f"You have {len(jsons)} saved annotation(s) on your computer.\n\n"
-                f"Would you like to sync them now so your progress is updated on the Web Dashboard ({self._get_dashboard_url()})?",
+        if getattr(self, "_review_handoff_running", False):
+            return
+        self._review_handoff_running = True
+        self.btn_checked_submit.configure(state="disabled")
+        scope = agent.activity_scope
+
+        def finish():
+            self._review_handoff_running = False
+            self.btn_checked_submit.configure(state="normal", text="Submit Checked Images")
+
+        def failed(message):
+            finish()
+            messagebox.showerror(
+                "Checked Images", f"{message}\n\nYou can retry with Submit Checked Images."
             )
-            if sync_now:
-                self.central_sync()
+
+        def inspect():
+            try:
+                report = agent.review.inspect_workspace(scope, assignment_id, rework=rework)
+                review_mode = rework or agent.review.has_existing_labels(scope, assignment_id)
+                has_saved_annotations = not report["ready"] and on_close and not review_mode and (
+                    self._fast_count_workspace(str(agent.workspace_for(assignment_id, scope, rework=rework)))[1] > 0
+                )
+                self.safe_after(0, confirm, report, review_mode, has_saved_annotations)
+            except Exception as exc:
+                self.safe_after(0, failed, str(exc))
+
+        def confirm(report, review_mode, has_saved_annotations):
+            if agent is not self.agent or scope != agent.activity_scope:
+                finish()
+                return
+            if not report["ready"]:
+                finish()
+                if not on_close or (review_mode and report["local_remaining"]):
+                    messagebox.showinfo(
+                        "Submit Checked Images",
+                        f'{self._daily_review_text(report)}\n\n'
+                        'Press Ctrl+Alt+K at the last image you reviewed to mark the range through it.',
+                    )
+                elif has_saved_annotations and (agent.display_assignment_id, agent.display_rework) == (assignment_id, rework):
+                    if messagebox.askyesno("Submit Saved Annotations", "Submit the saved annotations now?"):
+                        self.central_sync()
+                return
+            if not messagebox.askyesno(
+                "Submit Checked Images",
+                f'Submit {report["ready"]} checked images for validation from {"Re-annotation" if rework else "Assignment"} #{assignment_id}?'
+                f'\n\n{self._daily_review_text(report)}\n\n'
+                'Unchecked images will stay in this workspace.',
+            ):
+                finish()
+                return
+            self.btn_checked_submit.configure(text="Submitting checked images…")
+            threading.Thread(target=submit, daemon=True).start()
+
+        def submit():
+            try:
+                manifest = agent.client.get_assignment_manifest(assignment_id)
+                if scope != agent.activity_scope:
+                    self.safe_after(0, finish)
+                    return
+                report = agent.sync_annotations(assignment_id, manifest["lease_generation"], checked_only=True, rework=rework)
+                if report["batch_completed"] and report["submitted_now"]:
+                    try:
+                        agent.client.submit_completion(assignment_id)
+                    except Exception as exc:
+                        self.central_log(f"Assignment completion notification failed: {exc}")
+                self.safe_after(0, show_result, report)
+            except Exception as exc:
+                self.safe_after(0, failed, str(exc))
+
+        def show_result(report):
+            finish()
+            self.central_refresh_status()
+            self.refresh_assignments()
+            text = f'{report["submitted_now"]} checked images sent for validation.\n\n{self._daily_review_text(report)}'
+            if report["errors"]:
+                text += f'\n\n{report["errors"]} images still need submission.'
+                reasons = report.get("failure_reasons", [])
+                if reasons:
+                    self.central_log("Checked images: " + " | ".join(reasons))
+                    text += "\n\n" + "\n".join(reasons)
+                messagebox.showwarning("Checked Images", text)
+            else:
+                messagebox.showinfo("Checked Images", text)
+
+        threading.Thread(target=inspect, daemon=True).start()
 
     def central_sync(self) -> None:
         if not self.agent or not self.agent.client.token:
@@ -2737,11 +3422,15 @@ class AnnotationDesktopApp(tk.Tk):
             self.switch_view("login")
             return
 
-        if not self.is_nas_connected:
+        if (self.selected_assignment or {}).get("_rework"):
+            self.central_review_handoff(rework=True)
+            return
+
+        if getattr(self, "nas_status_state", "UNKNOWN") == "DISCONNECTED":
             messagebox.showwarning(
                 "NAS Disconnected",
                 "Cannot submit annotations: NAS storage is unreachable.\n\n"
-                "Your annotations are kept safely on your computer. Please verify your network connection and click 'Re-check NAS Connection' before submitting.",
+                "Your annotations are kept safely on your computer.",
             )
             return
 
@@ -2753,8 +3442,8 @@ class AnnotationDesktopApp(tk.Tk):
         aid = active["id"]
         lease_gen = active.get("lease_generation", 1)
 
-        # Inspect current batch workspace
-        curr_dir = Path(self.agent.current_dir)
+        # Inspect the assignment's local batch workspace.
+        curr_dir = self.agent.workspace_for(aid)
         img_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
         local_imgs = [f for f in curr_dir.rglob("*") if f.is_file() and f.suffix.lower() in img_exts]
         local_jsons = [f for f in curr_dir.rglob("*.json") if f.is_file()]
@@ -2776,7 +3465,7 @@ class AnnotationDesktopApp(tk.Tk):
             # All images in batch are labeled
             confirm = messagebox.askyesno(
                 "Submit Completed Batch",
-                f"All {total_imgs} images in this batch are labeled!\n\n"
+                f"Each of the {total_imgs} images in this batch has a saved JSON file.\n\n"
                 f"Submit all {total_jsons} annotations to Central Server and sync to NAS?",
             )
             if confirm:
@@ -2877,7 +3566,7 @@ class AnnotationDesktopApp(tk.Tk):
         desc_a = (
             f"• Upload {total_jsons} annotation(s) to Server & NAS now.\n"
             f"• Keep remaining {unannotated} unannotated image(s) on your computer to finish tomorrow.\n"
-            f"• Web Dashboard will immediately reflect {total_jsons} completed images."
+            f"• Submit {total_jsons} saved annotations for review."
         )
         tk.Label(
             opt_a_card,
@@ -2896,7 +3585,7 @@ class AnnotationDesktopApp(tk.Tk):
         opt_b_card.pack(fill="x")
 
         rb_b = tk.Radiobutton(
-            opt_b_card,
+        opt_b_card,
             variable=mode_var,
             value="background",
             text=f" Mark Batch Complete (Remaining {unannotated} are Background)",
@@ -3036,17 +3725,13 @@ class AnnotationDesktopApp(tk.Tk):
                     self.central_log(f"Sync Complete! Submitted: {submitted}, Background: {background}")
 
                     if batch_completed:
-                        # Notify server that annotator submitted for completion review
-                        try:
-                            self.agent.client.submit_completion(aid)
-                            self.central_log(f"Submitted Assignment #{aid} to Master for completion approval.")
-                        except Exception as e:
-                            logger.warning(f"Could not submit completion notification: {e}")
+                        if res.get("assignment_submitted"):
+                            try:
+                                self.agent.client.submit_completion(aid)
+                                self.central_log(f"Submitted Assignment #{aid} to Master for completion approval.")
+                            except Exception as e:
+                                logger.warning(f"Could not submit completion notification: {e}")
 
-                        # Clean local workspace files to prepare for next batch
-                        # Note: clear_cache=False preserves local database record that these items are SUBMITTED
-                        cleaned = self.agent.clean_workspace(aid, clear_cache=False)
-                        self.central_log(f"Cleaned {cleaned} local files. Ready for next batch.")
                         self.safe_after(0, self.central_refresh_status)
                         self.safe_after(0, self.refresh_assignments)
 
@@ -3092,6 +3777,7 @@ class AnnotationDesktopApp(tk.Tk):
                     )
 
             except Exception as exc:
+                logger.exception("Sync failed")
                 err_msg = str(exc)
                 self.central_log(f"× Submission failed: {err_msg}")
                 self.safe_after(0, lambda msg=err_msg: messagebox.showerror("Submission Failed", msg))
@@ -3121,7 +3807,7 @@ class AnnotationDesktopApp(tk.Tk):
         if not confirmed:
             return
 
-        count = self.agent.clean_workspace(aid)
+        count = self.agent.clean_workspace(aid, rework=bool((active or {}).get("_rework")))
         self.last_sync_success = False
         if hasattr(self, "wf_progress_bar"):
             self.wf_progress_bar.configure(value=0)
@@ -3144,7 +3830,7 @@ class AnnotationDesktopApp(tk.Tk):
         if not confirmed:
             return
 
-        count = self.agent.clean_workspace(aid)
+        count = self.agent.clean_workspace(aid, rework=bool((active or {}).get("_rework")))
         self.last_sync_success = False
         self.central_log(f"Workspace cleaned. Removed {count} local files and reset cache.")
         self.central_refresh_status()
@@ -3154,6 +3840,21 @@ class AnnotationDesktopApp(tk.Tk):
     # -------------------------------------------------------------------------
     # STANDALONE LEGACY SINGLE-PC POC COMPATIBILITY
     # -------------------------------------------------------------------------
+    def download_images(self) -> None:
+        self.central_fetch()
+
+    def upload_images(self) -> None:
+        self.central_sync()
+
+    def start_annotation(self) -> None:
+        self.central_launch_xany()
+
+    def finish_batch(self) -> None:
+        self.central_sync()
+
+    def complete_project(self) -> None:
+        self.central_sync()
+
     def log(self, text: str) -> None:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         if hasattr(self, "log_widget") and self.log_widget.winfo_exists():
@@ -3288,142 +3989,6 @@ class AnnotationDesktopApp(tk.Tk):
                 pass
 
         threading.Thread(target=run_legacy, daemon=True).start()
-
-    def _run_action(self, label: str, func) -> None:
-        self.active_task = label
-        self.status_var.set(f"Running {label}...")
-        try:
-            func()
-            self.central_log(f"Action complete: {label}")
-        except Exception as exc:
-            self.central_log(f"Action failed: {label}: {exc}")
-            messagebox.showerror("Operation failed", str(exc))
-        finally:
-            self.active_task = None
-            self.refresh_all()
-
-    def _start_worker(self, label: str, func) -> None:
-        if self.active_task is not None:
-            messagebox.showwarning("Busy", f"Another operation is already running: {self.active_task}")
-            return
-        thread = threading.Thread(target=self._run_action, args=(label, func), daemon=True)
-        thread.start()
-
-    def download_images(self) -> None:
-        def action() -> None:
-            ok, errors = validate_config(read_config_file(self.config_path))
-            if not ok:
-                raise RuntimeError("\n".join(errors))
-            if not health_check():
-                raise RuntimeError("NAS is unavailable. The local batch is safe and will retry later.")
-            code, output = run_script("prepare.sh")
-            if code != 0:
-                raise RuntimeError(output.strip() or "Download preparation failed.")
-            code2, output2 = run_script("sync_now.sh")
-            if code2 != 0:
-                raise RuntimeError(output2.strip() or "Download did not complete successfully.")
-            self.central_log(output2.strip() or "Download action invoked through manager sync.")
-            status = query_status()
-            self.central_log(f"Current manager status after download: {status}")
-            if status.get("state") in {"DOWNLOADING", "ANNOTATING", "UPLOAD_PENDING", "AWAITING_APPROVAL", "REVIEW_REQUIRED"}:
-                self.central_log("Batch is active and ready for the next workflow step.")
-        self._start_worker("download", action)
-
-    def upload_images(self) -> None:
-        def action() -> None:
-            ok, errors = validate_config(read_config_file(self.config_path))
-            if not ok:
-                raise RuntimeError("\n".join(errors))
-            if not health_check():
-                raise RuntimeError("NAS is unavailable. Upload was not started to protect the local batch.")
-            status = query_status()
-            if status.get("state") == "AWAITING_APPROVAL":
-                self.central_log("Batch is waiting for approval before upload; user must confirm unannotated images.")
-                should_approve = messagebox.askyesno(
-                    "Batch awaiting approval",
-                    "This batch contains intentionally unannotated images.\n\n"
-                    "Approve upload and continue, or keep the batch local for more annotation?",
-                )
-                self._approve_or_keep_batch("yes" if should_approve else "no")
-                return
-            code, output = run_script("sync_now.sh")
-            if code != 0:
-                raise RuntimeError(output.strip() or "Upload failed.")
-            self.central_log(output.strip() or "Upload sync operation requested.")
-            status = query_status()
-            self.central_log(f"Upload status after manager sync: {status}")
-        self._start_worker("upload", action)
-
-    def start_annotation(self) -> None:
-        def action() -> None:
-            status = query_status()
-            batch = status.get("batch")
-            if batch is None:
-                self.central_log("No active batch is ready. Running manager to prepare one.")
-                code, output = run_script("prepare.sh")
-                if code != 0:
-                    raise RuntimeError(output.strip() or "No batch is ready to annotate.")
-                status = query_status()
-                batch = status.get("batch")
-            if batch is None:
-                raise RuntimeError("No current batch exists. Download a batch before starting annotation.")
-            root_dir = Path(self.config_vars["ROOT"].get().strip())
-            active_batch_dir = root_dir / "current"
-            if not active_batch_dir.exists() and active_batch_dir.is_symlink() is False:
-                self.central_log("Current batch not found on disk; creating it via manager.")
-                code, output = run_script("sync_now.sh")
-                if code != 0:
-                    raise RuntimeError(output.strip() or "The batch could not be prepared.")
-            launch_script = build_xanylabeling_launch_script()
-            args = build_xanylabeling_command(
-                (read_config_file(self.config_path).get("XANYLABELING") or "xanylabeling"),
-                str(root_dir / "current"),
-                launch_script,
-            )
-            self.central_log(f"Launching XAnyLabeling in {root_dir / 'current'}")
-            subprocess.Popen(args, cwd=str(root_dir / "current"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.central_log("XAnyLabeling was launched as a separate process.")
-        self._start_worker("annotation", action)
-
-    def _approve_or_keep_batch(self, choice: str) -> None:
-        status = query_status()
-        if status.get("state") not in {"AWAITING_APPROVAL", "REVIEW_REQUIRED"}:
-            return
-        choice = "yes" if choice == "yes" else "no"
-        code, output = manager_runner("approve", choice)
-        if code != 0:
-            raise RuntimeError(output.strip() or f"Approval decision failed for {choice}.")
-        self.central_log(f"User approval decision: {choice}")
-        self.central_log(output.strip() or f"Batch approval set to {choice}.")
-
-    def finish_batch(self) -> None:
-        def action() -> None:
-            status = query_status()
-            if status.get("state") == "AWAITING_APPROVAL":
-                should_approve = messagebox.askyesno(
-                    "Batch awaiting approval",
-                    "This batch has annotated images and intentionally unannotated images.\n\n"
-                    "Approve the upload and continue to the next batch?\n\n"
-                    "Choose No to keep the batch local for further editing.",
-                )
-                self._approve_or_keep_batch("yes" if should_approve else "no")
-                return
-            code, output = run_script("close_batch.sh")
-            if code != 0:
-                raise RuntimeError(output.strip() or "Batch finalization failed.")
-            self.central_log(output.strip() or "Batch close request sent to the project manager.")
-            status = query_status()
-            self.central_log(f"Status after batch closure: {status}")
-        self._start_worker("finish_batch", action)
-
-    def complete_project(self) -> None:
-        def action() -> None:
-            status = query_status()
-            if status.get("batch") is not None and status.get("state") not in {"SYNCED", "CLEANED", "DONE", "IDLE"}:
-                raise RuntimeError("Unfinished work remains. The project is not safe to finalize yet.")
-            self.central_log("Project completion requested: unfinished work checks passed.")
-            messagebox.showinfo("Project complete", "All visible work is complete or safely preserved. No local batch was deleted.")
-        self._start_worker("project_complete", action)
 
 
 def main() -> None:

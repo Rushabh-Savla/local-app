@@ -41,6 +41,18 @@ class AnnotationServerClient:
             raise RuntimeError(f"Failed to fetch assignments: {resp.text}")
         return resp.json()
 
+    def sync_annotation_activity(
+        self, events: List[Dict[str, Any]], *, base_url: str, token: str,
+    ) -> Dict[str, Any]:
+        resp = self._client.post(
+            f"{base_url.rstrip('/')}/api/v1/annotation-activity/sync",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"events": events},
+            timeout=8.0,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
     def get_datasets(self) -> List[Dict[str, Any]]:
         """Fetch registered datasets to show friendly project titles and names."""
         url = f"{self.base_url}/api/v1/datasets"
@@ -93,15 +105,23 @@ class AnnotationServerClient:
         dest_path: Path,
         limit: Optional[int] = None,
         progress_callback: Optional[Any] = None,
+        include_annotations: bool = False,
+        queue: Optional[str] = None,
     ) -> Path:
         """Download assignment image batch as a single ZIP archive in 1 HTTP stream."""
         url = f"{self.base_url}/api/v1/assignments/{assignment_id}/bundle"
+        params = {}
         if limit is not None and limit > 0:
-            url += f"?limit={limit}"
+            params["limit"] = limit
+        if queue is not None:
+            params["queue"] = queue
+        if include_annotations:
+            params["include_annotations"] = "true"
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._client.stream("GET", url, headers=self.headers, timeout=300.0) as resp:
+        with self._client.stream("GET", url, params=params, headers=self.headers, timeout=300.0) as resp:
             if resp.status_code != 200:
-                raise RuntimeError(f"Failed to download assignment bundle: HTTP {resp.status_code}")
+                detail = resp.read().decode("utf-8", errors="ignore").strip()
+                raise RuntimeError(f"Failed to download assignment bundle: HTTP {resp.status_code}" + (f" ({detail})" if detail else ""))
             total_bytes = int(resp.headers.get("Content-Length", 0))
             downloaded = 0
             with open(dest_path, "wb") as f:
@@ -154,7 +174,11 @@ class AnnotationServerClient:
         }
         resp = self._client.post(url, headers=self.headers, json=payload, timeout=120.0)
         if resp.status_code not in (200, 201):
-            raise RuntimeError(f"Bulk submission failed: {resp.text}")
+            try:
+                detail = resp.json().get("detail") or resp.reason_phrase
+            except (ValueError, AttributeError):
+                detail = resp.reason_phrase
+            raise RuntimeError(f"Bulk submission failed (HTTP {resp.status_code}): {str(detail)[:250]}")
         return resp.json()
 
     def declare_bulk_background(

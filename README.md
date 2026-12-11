@@ -10,6 +10,7 @@ This app is designed to be run locally on a workstation and is not a Dockerized 
 
 - Python 3.10 or newer is recommended
 - Tkinter support for the desktop GUI
+- X-AnyLabeling for editing labels and marking review checkpoints
 - Access to the central annotation platform running at a known server URL
 - Local folder permissions for the workspace storage path
 
@@ -37,8 +38,8 @@ local-app/
 │   ├── agent.py
 │   ├── api_client.py
 │   └── local_cache.py
-└── scripts/
-    └── manager.py
+├── docs/
+└── tests/
 ```
 
 ---
@@ -48,6 +49,7 @@ local-app/
 1. `.env` — machine-specific runtime config for the desktop app
    - `SERVER_URL` = central platform URL for this PC
    - `ROOT` = local working directory for downloaded annotation data
+   - `XANYLABELING` = optional path to the editor executable
 
 2. `.env.example` — template for new machines
    - copy it to `.env` and customize for the current PC
@@ -129,15 +131,17 @@ ROOT="C:\\nas_annotation_workspace"
 ### 3) Run the app
 
 #### Linux / macOS
+
+From the `local-app` directory, run:
+
 ```bash
-cd local-app
-source .venv/bin/activate
 ./run_gui.sh
 ```
 
-Or directly:
+From its parent directory, run:
+
 ```bash
-python3 desktop_app.py
+./local-app/run_gui.sh
 ```
 
 #### Windows
@@ -171,9 +175,9 @@ This creates a desktop shortcut with full icon branding and path auto-discovery 
 Example `config.env` for a dataset workflow:
 
 ```bash
-REMOTE="annotation_nas"
-DATASET="ai_data_collection/test/new_dataset/n01494475"
-ROOT="/home/<your_user>/nas_annotation_workspace"
+REMOTE="nas_data_annotation"
+DATASET="ai_data_collection/data_automation/fire-smoke-dataset-61ba"
+ROOT="$HOME/nas_annotation_workspace"
 ```
 
 Do not put the server URL into `config.env` unless a helper script specifically expects it.
@@ -199,3 +203,12 @@ Do not put the server URL into `config.env` unless a helper script specifically 
 
 This keeps the project portable across different laptops and PCs while remaining easy to run and safe for GitHub-based collaboration.
 
+---
+
+## X-AnyLabeling Setup
+
+Install X-AnyLabeling and make `xanylabeling` available on your `PATH`. For a separate environment, set `XANYLABELING` in `.env` to the full path of its executable. The checkpoint shortcut has been verified with X-AnyLabeling 4.3.4.
+
+## Annotation Activity
+
+Open **Annotation Activity** from the desktop sidebar to see per-image JSON versions, review status, the re-annotation queue, and pending synchronization. Sync and reviewer re-annotation require the companion Web App API and database migration. See the [integration and verification guide](docs/annotation-activity.md) for setup, the event format, and screenshots.
