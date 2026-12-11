@@ -10,7 +10,7 @@ This app is designed to be run locally on a workstation and is not a Dockerized 
 
 - Python 3.10 or newer is recommended
 - Tkinter support for the desktop GUI
-- X-AnyLabeling for editing labels and marking review checkpoints
+- [X-AnyLabeling 4.3.4](#x-anylabeling-setup) for editing labels and marking review checkpoints
 - Access to the central annotation platform running at a known server URL
 - Local folder permissions for the workspace storage path
 
@@ -207,7 +207,42 @@ This keeps the project portable across different laptops and PCs while remaining
 
 ## X-AnyLabeling Setup
 
-Install X-AnyLabeling and make `xanylabeling` available on your `PATH`. For a separate environment, set `XANYLABELING` in `.env` to the full path of its executable. The checkpoint shortcut has been verified with X-AnyLabeling 4.3.4.
+> **Required version:** Use only the existing Python installation of **X-AnyLabeling 4.3.4** for this workflow. Keep that version when updating the Local App. The review indicators and **Ctrl+Alt+K** checkpoint workflow were verified with this version on Linux. Avoid switching to another version or a standalone build.
+
+### Use the existing installation or set up a new PC
+
+On Linux, check the version using the editor executable you intend to configure. If it already reports `4.3.4`, reuse that installation.
+
+```bash
+"$HOME/xanylabeling-venv-new/bin/xanylabeling" version
+```
+
+If the other PC needs an installation, create a separate environment and install the pinned CPU package. The package requires Python 3.11 or newer. These commands use Python 3.12, which is the version used by the verified workstation. [X-AnyLabeling 4.3.4 on PyPI](https://pypi.org/project/x-anylabeling-cvhub/4.3.4/)
+
+```bash
+python3.12 -m venv "$HOME/xanylabeling-4.3.4"
+"$HOME/xanylabeling-4.3.4/bin/python" -m pip install 'x-anylabeling-cvhub[cpu]==4.3.4'
+"$HOME/xanylabeling-4.3.4/bin/xanylabeling" version
+```
+
+In the Local App's `.env`, set `XANYLABELING` to the executable that reported `4.3.4`. For an existing workstation, use its verified executable path. This example uses the new environment above.
+
+```bash
+XANYLABELING="$HOME/xanylabeling-4.3.4/bin/xanylabeling"
+```
+
+### Update the Local App
+
+Save your labels and close X-AnyLabeling and the Local App. From the existing Local App checkout on Linux, run:
+
+```bash
+git switch main
+git pull --ff-only origin main
+.venv/bin/python -m pip install -r requirements_agent.txt
+./run_gui.sh
+```
+
+Keep your existing `.env` and workspace. Update the desktop dependencies in `.venv` and keep the editor at **4.3.4** in its separate environment. After restarting, open an assignment from the Local App and verify the green crosshair, the **Passed** status dot, and **Ctrl+Alt+K** on a test batch.
 
 ### Show the green crosshair on a new workstation
 
