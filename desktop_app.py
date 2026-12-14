@@ -38,12 +38,14 @@ from annotator_agent.activity_view import AnnotationActivityView
 # Optional import of centralized annotator agent
 try:
     from annotator_agent.agent import AnnotatorAgent
+    from annotator_agent.api_client import SIGN_IN_REQUIRED, SessionAuthenticationError
     from annotator_agent.nas_status import CentralNasStatusService, NasStatusSnapshot
 except ImportError:
     # If launched outside pythonpath, add project root
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from annotator_agent.agent import AnnotatorAgent
+        from annotator_agent.api_client import SIGN_IN_REQUIRED, SessionAuthenticationError
         from annotator_agent.nas_status import CentralNasStatusService, NasStatusSnapshot
     except Exception:
         AnnotatorAgent = None
@@ -2166,6 +2168,8 @@ class AnnotationDesktopApp(tk.Tk):
                     if aid and st != "PREPARING":
                         try:
                             self.agent.sync_manifest_rework(aid)
+                        except SessionAuthenticationError:
+                            raise
                         except Exception:
                             logger.debug("Could not refresh task queues for assignment %s", aid, exc_info=True)
                     items = self.agent.activity.items(self.agent.activity_scope, aid) if aid else []
@@ -2714,9 +2718,11 @@ class AnnotationDesktopApp(tk.Tk):
                 rework = bool((active or {}).get("_rework"))
                 if active:
                     aid = active["id"]
-                    if check_rework:
+                    if check_rework and not self.agent.client.requires_login:
                         try:
                             self.agent.sync_manifest_rework(aid)
+                        except SessionAuthenticationError:
+                            pass
                         except Exception:
                             logger.debug("Could not refresh task queues for assignment %s", aid, exc_info=True)
 
@@ -2762,12 +2768,15 @@ class AnnotationDesktopApp(tk.Tk):
                 def update_ui():
                     if self.selected_assignment is not selected:
                         return
-                    self.central_auth_status_var.set(f"● Connected as '{username}' to {self.agent.server_url}")
-                    self.connection_pill_var.set(f"● Connected ({username})")
-                    if hasattr(self, "conn_pill"):
-                        self.conn_pill.configure(bg=self.C_SUCCESS_LIGHT, fg=self.C_SUCCESS_TEXT)
-                    self.sidebar_user_lbl.configure(text=username)
-                    self.sidebar_status_lbl.configure(text="● Online", fg="#22C55E")
+                    if self.agent.client.requires_login:
+                        self._show_sign_in_required()
+                    else:
+                        self.central_auth_status_var.set(f"● Connected as '{username}' to {self.agent.server_url}")
+                        self.connection_pill_var.set(f"● Connected ({username})")
+                        if hasattr(self, "conn_pill"):
+                            self.conn_pill.configure(bg=self.C_SUCCESS_LIGHT, fg=self.C_SUCCESS_TEXT)
+                        self.sidebar_user_lbl.configure(text=username)
+                        self.sidebar_status_lbl.configure(text="● Online", fg="#22C55E")
 
                     # Sequential workflow counts
                     self.wf_workspace_var.set(f"{total_imgs} images in local batch | {total_jsons} JSON files saved | {submitted_in_db} submitted to server")
@@ -2790,6 +2799,8 @@ class AnnotationDesktopApp(tk.Tk):
                     )
 
                 self.safe_after(0, update_ui)
+            except SessionAuthenticationError:
+                self.safe_after(0, self._show_sign_in_required)
             except Exception as exc:
                 err_msg = str(exc)
                 self.safe_after(0, lambda msg=err_msg: self.central_auth_status_var.set(f"● Connection issue: {msg}"))
@@ -3153,9 +3164,18 @@ class AnnotationDesktopApp(tk.Tk):
         self.safe_after(5000, self._workspace_watcher_tick)
 
     def _refresh_activity_view(self) -> None:
+        self._show_sign_in_required()
         if self.current_view == "activity":
             self.activity_view.refresh()
         self.safe_after(2000, self._refresh_activity_view)
+
+    def _show_sign_in_required(self) -> None:
+        if self.agent and self.agent.client.requires_login:
+            self.central_auth_status_var.set(SIGN_IN_REQUIRED)
+            self.connection_pill_var.set("● Sign-in required")
+            if hasattr(self, "conn_pill"):
+                self.conn_pill.configure(bg=self.C_WARNING_LIGHT, fg=self.C_WARNING_TEXT)
+            self.sidebar_status_lbl.configure(text="● Sign in again", fg="#FBBF24")
 
     @staticmethod
     def _fast_count_workspace(root: str) -> Tuple[int, int]:

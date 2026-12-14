@@ -1,11 +1,20 @@
 import hashlib
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union
 import httpx
 
 logger = logging.getLogger(__name__)
+
+
+SIGN_IN_REQUIRED = "The server rejected your session (HTTP 401). Log out and sign in again."
+
+
+class SessionAuthenticationError(RuntimeError):
+    def __init__(self):
+        super().__init__(SIGN_IN_REQUIRED)
 
 
 class AnnotationServerClient:
@@ -15,6 +24,8 @@ class AnnotationServerClient:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self._client = httpx.Client(timeout=30.0)
+        self._session_lock = threading.Lock()
+        self._rejected_session: tuple[str, Optional[str]] | None = None
 
     @property
     def headers(self) -> Dict[str, str]:
@@ -23,6 +34,27 @@ class AnnotationServerClient:
             h["Authorization"] = f"Bearer {self.token}"
         return h
 
+    @property
+    def requires_login(self) -> bool:
+        with self._session_lock:
+            return self._rejected_session == (self.base_url.rstrip("/"), self.token)
+
+    def _request_for_session(self, method, path, *, base_url, token, **kwargs):
+        session = base_url, token
+        with self._session_lock:
+            if session == self._rejected_session:
+                raise SessionAuthenticationError()
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        resp = self._client.request(method, f"{base_url}{path}", headers=headers, **kwargs)
+        if resp.status_code == 401:
+            with self._session_lock:
+                if token and session == (self.base_url.rstrip("/"), self.token):
+                    self._rejected_session = session
+            raise SessionAuthenticationError()
+        return resp
+
     def login(self, username: str, password: str) -> str:
         """Authenticate with username and password, returns access token."""
         url = f"{self.base_url}/api/v1/auth/login"
@@ -30,13 +62,17 @@ class AnnotationServerClient:
         if resp.status_code != 200:
             raise RuntimeError(f"Login failed: {resp.text}")
         data = resp.json()
-        self.token = data["access_token"]
-        return self.token
+        token = data["access_token"]
+        with self._session_lock:
+            self.token = token
+            self._rejected_session = None
+        return token
 
     def get_my_assignments(self) -> List[Dict[str, Any]]:
         """Fetch assignments assigned to currently authenticated user."""
-        url = f"{self.base_url}/api/v1/assignments"
-        resp = self._client.get(url, headers=self.headers)
+        resp = self._request_for_session(
+            "GET", "/api/v1/assignments", base_url=self.base_url.rstrip("/"), token=self.token,
+        )
         if resp.status_code != 200:
             raise RuntimeError(f"Failed to fetch assignments: {resp.text}")
         return resp.json()
@@ -44,9 +80,8 @@ class AnnotationServerClient:
     def sync_annotation_activity(
         self, events: List[Dict[str, Any]], *, base_url: str, token: str,
     ) -> Dict[str, Any]:
-        resp = self._client.post(
-            f"{base_url.rstrip('/')}/api/v1/annotation-activity/sync",
-            headers={"Authorization": f"Bearer {token}"},
+        resp = self._request_for_session(
+            "POST", "/api/v1/annotation-activity/sync", base_url=base_url.rstrip("/"), token=token,
             json={"events": events},
             timeout=8.0,
         )
@@ -77,8 +112,10 @@ class AnnotationServerClient:
 
     def get_assignment_manifest(self, assignment_id: int) -> Dict[str, Any]:
         """Fetch manifest of items for an assignment."""
-        url = f"{self.base_url}/api/v1/assignments/{assignment_id}/manifest"
-        resp = self._client.get(url, headers=self.headers)
+        resp = self._request_for_session(
+            "GET", f"/api/v1/assignments/{assignment_id}/manifest",
+            base_url=self.base_url.rstrip("/"), token=self.token,
+        )
         if resp.status_code != 200:
             raise RuntimeError(f"Failed to fetch manifest: {resp.text}")
         return resp.json()

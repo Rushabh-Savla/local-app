@@ -95,6 +95,34 @@ def installed_editor_runner(executable):
     return None
 
 
+def install_shape_flag_compatibility(shape_class):
+    """Keep auto-annotation metadata outside the editor's boolean label flags."""
+    original_load = shape_class.load_from_dict
+    original_serialize = shape_class.to_dict
+
+    def load(shape, data, close=True):
+        result = original_load(shape, data, close=close)
+        flags = shape.flags or {}
+        metadata = {
+            name: value for name, value in flags.items()
+            if name == "auto_annotated" or not isinstance(value, bool)
+        }
+        shape._annotation_flag_metadata = metadata
+        if metadata:
+            shape.flags = {name: value for name, value in flags.items() if name not in metadata}
+        return result
+
+    def serialize(shape):
+        data = original_serialize(shape)
+        metadata = getattr(shape, "_annotation_flag_metadata", None)
+        if metadata:
+            data["flags"] = {**(data["flags"] or {}), **metadata}
+        return data
+
+    shape_class.load_from_dict = load
+    shape_class.to_dict = serialize
+
+
 def install_checkpoint(widget_class, workspace, sidecars, qt_gui, qt_core):
     original_init = widget_class.__init__
     original_import = widget_class.import_image_folder
@@ -218,6 +246,9 @@ def main():
     try:
         from PyQt6 import QtCore, QtGui
         from anylabeling.views.labeling.label_widget import LabelingWidget
+        from anylabeling.views.labeling.shape import Shape
+
+        install_shape_flag_compatibility(Shape)
 
         items = checkpoint_items(args.database, args.scope, args.assignment)
         workspace = args.workspace.resolve()

@@ -637,7 +637,7 @@ class AnnotationActivityService:
                 retries = 0
                 self.status = ""
             wait = 1
-            if token and scope:
+            if token and scope and not self.agent.client.requires_login:
                 try:
                     events = self.store.pending(scope)
                     if events and session == (self.agent.activity_scope, self.agent.client.token, self.agent.client.base_url):
@@ -649,15 +649,18 @@ class AnnotationActivityService:
                     retries = 0
                     self.status = ""
                 except Exception as exc:
-                    retries += 1
-                    wait = min(60, 2 ** min(retries, 6))
-                    self.status = f"Activity sync retrying ({type(exc).__name__})"
-                    logger.warning("Annotation activity delivery will retry: %s", type(exc).__name__)
+                    if not self.agent.client.requires_login:
+                        retries += 1
+                        wait = min(60, 2 ** min(retries, 6))
+                        self.status = f"Activity sync retrying ({type(exc).__name__})"
+                        logger.warning("Annotation activity delivery will retry: %s", type(exc).__name__)
+            if self.agent.client.requires_login:
+                self.status = "Activity sync paused. Sign in again."
             self.stop_event.wait(wait)
 
     def _review(self):
         while not self.stop_event.wait(30):
-            if not self.agent.client.token:
+            if not self.agent.client.token or self.agent.client.requires_login:
                 continue
             scope = self.agent.activity_scope
             for assignment in self.store.assignments(scope):

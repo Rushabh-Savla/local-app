@@ -3,10 +3,44 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from annotator_agent.xany_checkpoint import passed_prefix, read_sidecar
+from annotator_agent.xany_checkpoint import install_shape_flag_compatibility, passed_prefix, read_sidecar
 
 
 class CheckpointTest(unittest.TestCase):
+    def test_relabel_auto_annotations_preserves_per_shape_metadata(self):
+        class Shape:
+            def load_from_dict(self, data, close=True):
+                self.label = data["label"]
+                self.flags = data["flags"]
+                self.points = data["points"]
+                self.score = data["score"]
+                return self
+
+            def to_dict(self):
+                return {"label": self.label, "flags": self.flags, "points": self.points, "score": self.score}
+
+        install_shape_flag_compatibility(Shape)
+        original = {
+            "label": "Person", "flags": {"auto_annotated": True, "task_type": "detection", "occluded": True},
+            "points": [[1, 2], [10, 20]], "score": 0.48,
+        }
+        first = Shape().load_from_dict(original)
+        second = Shape().load_from_dict({**original, "flags": {"task_type": "segmentation"}})
+        self.assertEqual({"occluded": True}, first.flags)
+        self.assertEqual({}, second.flags)
+
+        for shape in (first, second):
+            shape.label = "Person Fallen"
+            shape.flags = {"occluded": False}
+
+        saved = first.to_dict()
+        self.assertEqual("Person Fallen", saved["label"])
+        self.assertEqual(original["points"], saved["points"])
+        self.assertEqual(original["score"], saved["score"])
+        self.assertEqual({"auto_annotated": True, "task_type": "detection", "occluded": False}, saved["flags"])
+        self.assertEqual({"task_type": "segmentation", "occluded": False}, second.to_dict()["flags"])
+        self.assertEqual({"auto_annotated": True, "task_type": "detection", "occluded": True}, original["flags"])
+
     def test_checkpoint_preserves_failed_unchanged_and_outside_range(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
