@@ -472,13 +472,17 @@ class AnnotatorAgent:
             metadata = self.assignment_metadata.get((scope, assignment_id), {})
         if scope != self.activity_scope:
             return []
-        relative_workspace = Path(metadata.get("workspace_path") or ".")
+        raw_ws = str(metadata.get("workspace_path") or ".").strip()
+        if ":" in raw_ws and not raw_ws.startswith("/"):
+            raw_ws = raw_ws.split(":", 1)[1].lstrip("/")
+        relative_workspace = Path(raw_ws or ".")
         if relative_workspace == Path(".") or relative_workspace.is_absolute() or ".." in relative_workspace.parts:
             return []
         root = Path(mount).expanduser().resolve()
-        source_root = root / relative_workspace / "images"
-        if source_root.resolve() != source_root or not source_root.is_dir():
-            logger.warning("Mounted NAS images folder unavailable for assignment %s: %s", assignment_id, source_root)
+        candidates = [root / relative_workspace / "images", root / relative_workspace]
+        source_root = next((c for c in candidates if c.is_dir()), None)
+        if source_root is None:
+            logger.warning("Mounted NAS images folder unavailable for assignment %s: %s", assignment_id, candidates[0])
             return []
 
         imported = []
