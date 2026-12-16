@@ -8,6 +8,7 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 
 def read_sidecar(sidecar):
@@ -121,6 +122,30 @@ def install_shape_flag_compatibility(shape_class):
 
     shape_class.load_from_dict = load
     shape_class.to_dict = serialize
+
+
+def install_rectangle_compatibility(label_file_module):
+    """Expand legacy rectangles in memory before X-AnyLabeling loads their shapes."""
+    decoder = label_file_module.json
+    rectangle_from_diagonal = label_file_module.utils.rectangle_from_diagonal
+
+    def load(file):
+        data = decoder.load(file)
+        shapes = data.get("shapes") if isinstance(data, dict) else None
+        if isinstance(shapes, list):
+            for shape in shapes:
+                if not isinstance(shape, dict) or shape.get("shape_type") != "rectangle":
+                    continue
+                points = shape.get("points")
+                if isinstance(points, list) and len(points) == 2 and all(
+                    isinstance(point, list) and len(point) == 2 for point in points
+                ):
+                    shape["points"] = rectangle_from_diagonal(points)
+        return data
+
+    # The pinned editor uses json.load and json.dump in this module. Leave the
+    # shared json module and the editor's own saving code alone.
+    label_file_module.json = SimpleNamespace(load=load, dump=decoder.dump)
 
 
 def install_checkpoint(widget_class, workspace, sidecars, qt_gui, qt_core):
@@ -245,10 +270,12 @@ def main():
 
     try:
         from PyQt6 import QtCore, QtGui
+        from anylabeling.views.labeling import label_file
         from anylabeling.views.labeling.label_widget import LabelingWidget
         from anylabeling.views.labeling.shape import Shape
 
         install_shape_flag_compatibility(Shape)
+        install_rectangle_compatibility(label_file)
 
         items = checkpoint_items(args.database, args.scope, args.assignment)
         workspace = args.workspace.resolve()

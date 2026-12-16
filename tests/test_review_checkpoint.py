@@ -1,12 +1,34 @@
 import json
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
-from annotator_agent.xany_checkpoint import install_shape_flag_compatibility, passed_prefix, read_sidecar
+from annotator_agent.xany_checkpoint import (
+    install_rectangle_compatibility, install_shape_flag_compatibility, passed_prefix, read_sidecar,
+)
 
 
 class CheckpointTest(unittest.TestCase):
+    def test_editor_expands_only_two_point_rectangles_when_reading(self):
+        four_corners = [[2, 3], [7, 3], [7, 11], [2, 11]]
+        convert = Mock(return_value=four_corners)
+        module = SimpleNamespace(json=json, utils=SimpleNamespace(rectangle_from_diagonal=convert))
+        install_rectangle_compatibility(module)
+
+        legacy = {"shape_type": "rectangle", "points": [[2, 3], [7, 11]], "label": "dog", "flags": {"keep": True}}
+        modern = {**legacy, "points": four_corners}
+        line = {**legacy, "shape_type": "line"}
+        original = {"checked": True, "shapes": [legacy, modern, line]}
+        source = StringIO(json.dumps(original))
+
+        self.assertEqual({"checked": True, "shapes": [modern, modern, line]}, module.json.load(source))
+        self.assertEqual(original, json.loads(source.getvalue()))
+        self.assertIs(json.dump, module.json.dump)
+        convert.assert_called_once_with(legacy["points"])
+
     def test_relabel_auto_annotations_preserves_per_shape_metadata(self):
         class Shape:
             def load_from_dict(self, data, close=True):

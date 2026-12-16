@@ -407,7 +407,7 @@ class AnnotatorAgent:
                         if isinstance(data, dict) and data.get("checked") is not False:
                             data["checked"] = False
                             destination.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                        imported_sidecars.append(destination.stem.casefold())
+                        imported_sidecars.append(destination)
         except Exception as exc:
             logger.warning("Could not download %s bundle for assignment %s: %s", queue, assignment_id, exc)
         finally:
@@ -427,9 +427,15 @@ class AnnotatorAgent:
                 logger.warning("Could not download image %s: %s", item["file_id"], exc)
 
         with self.activity_service.workspace_lock:
+            imported_sidecars.extend(self._import_mounted_annotations(scope, assignment_id, workspace, eligible))
             self.prepare_xanylabeling_workspace(workspace)
             self._restore_rework(workspace, scope, assignment_id, eligible, imported_sidecars)
             paths = list(mapped_images(workspace, eligible))
+            if imported_sidecars:
+                imported = set(imported_sidecars)
+                self.review.capture_baselines(
+                    scope, assignment_id, (entry for entry in paths if entry[2] in imported), replace=True,
+                )
             self.review.capture_baselines(scope, assignment_id, paths)
         with closing(self.cache._get_connection()) as conn, conn:
             conn.executemany("""
@@ -442,6 +448,66 @@ class AnnotatorAgent:
         if progress_callback:
             progress_callback(len(paths), len(paths))
         return len(paths)
+
+    def _import_mounted_annotations(self, scope, assignment_id, workspace, items):
+        """Fill missing sidecars from the NAS workspace reported by the authenticated API."""
+        mount = os.getenv("ANNOTATION_NAS_ROOT", "").strip()
+        if not mount or not scope or scope != self.activity_scope:
+            return []
+        pending = [
+            (Path(item["relative_path"]).with_suffix(".json"), image, sidecar)
+            for item, image, sidecar in mapped_images(workspace, items)
+            if not sidecar.exists()
+        ]
+        if not pending:
+            return []
+        metadata = self.assignment_metadata.get((scope, assignment_id), {})
+        if not metadata.get("workspace_path"):
+            try:
+                self.list_assignments()
+            except Exception as exc:
+                logger.warning("Could not resolve mounted NAS workspace for assignment %s: %s",
+                               assignment_id, type(exc).__name__)
+                return []
+            metadata = self.assignment_metadata.get((scope, assignment_id), {})
+        if scope != self.activity_scope:
+            return []
+        relative_workspace = Path(metadata.get("workspace_path") or ".")
+        if relative_workspace == Path(".") or relative_workspace.is_absolute() or ".." in relative_workspace.parts:
+            return []
+        root = Path(mount).expanduser().resolve()
+        source_root = root / relative_workspace / "images"
+        if source_root.resolve() != source_root or not source_root.is_dir():
+            logger.warning("Mounted NAS images folder unavailable for assignment %s: %s", assignment_id, source_root)
+            return []
+
+        imported = []
+        for relative, image, sidecar in pending:
+            try:
+                source = source_root / relative
+                if relative.parts[0] == "images" and not source.is_file():
+                    source = source_root.joinpath(*relative.parts[1:])
+                source = source.resolve()
+                if not source.is_relative_to(source_root) or not source.is_file():
+                    continue
+                data = read_annotation(source)
+                if not isinstance(data, dict) or not isinstance(data.get("shapes"), list):
+                    logger.warning("Skipping invalid NAS annotation %s", source)
+                    continue
+                data.update(imagePath=image.name, checked=False)
+                with tempfile.TemporaryDirectory(dir=sidecar.parent) as staging:
+                    staged = Path(staging) / sidecar.name
+                    staged.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                    # Publish the whole file without replacing a label the editor just saved.
+                    os.link(staged, sidecar)
+                    imported.append(sidecar)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                logger.warning("Could not import NAS annotation %s: %s", relative, exc)
+        if imported:
+            logger.info("Imported %s missing NAS annotations for assignment %s.", len(imported), assignment_id)
+        return imported
 
     def find_xanylabeling(self) -> Optional[str]:
         """Locate the XAnyLabeling binary across known locations and virtual environments."""
@@ -481,9 +547,9 @@ class AnnotatorAgent:
         imported = set(imported_sidecars)
         baselines = []
         for item, _, sidecar in mapped_images(workspace, items):
-            if sidecar.stem.casefold() in imported and sidecar.is_file() and not _is_rework_item(item):
+            if sidecar in imported and sidecar.is_file() and not _is_rework_item(item):
                 baselines.append((item["file_id"], sidecar.name, sidecar.read_bytes(), None, True))
-            elif _is_rework_item(item) and (not sidecar.exists() or sidecar.stem.casefold() in imported):
+            elif _is_rework_item(item) and (not sidecar.exists() or sidecar in imported):
                 saved = self.activity.restore_content(scope, assignment_id, item["file_id"])
                 if saved is not None:
                     data = json.loads(saved)

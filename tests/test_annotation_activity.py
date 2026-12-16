@@ -149,6 +149,33 @@ class AnnotationActivityIntegration(unittest.TestCase):
         temp_path.replace(path)
         return content.encode()
 
+    def test_mounted_nas_fills_missing_labels_without_overwriting_local_edits(self):
+        assignment, _ = self.models
+        with self.session.begin() as db:
+            db.get(assignment, 1).workspace_path = "dog_image/assignment_1"
+
+        mount = self.root / "nas"
+        source = mount / "dog_image" / "assignment_1" / "images" / "1"
+        source.mkdir(parents=True)
+        original = {**LABEL, "imagePath": "1/frame.jpg", "checked": True}
+        (source / "frame.json").write_text(json.dumps(original))
+        (source / "untouched.json").write_text(json.dumps(LABEL))
+        saved_edit = json.dumps({
+            **LABEL, "imagePath": "untouched.jpg", "shapes": LABEL["shapes"] * 2,
+        }).encode()
+        self.sidecar(1, "untouched").write_bytes(saved_edit)
+
+        with patch.dict(os.environ, {"ANNOTATION_NAS_ROOT": str(mount)}):
+            self.assertEqual(3, self.agent.fetch_batch(1))
+
+        imported = json.loads(self.sidecar(1).read_bytes())
+        self.assertEqual({**original, "imagePath": "frame.jpg", "checked": False}, imported)
+        self.assertEqual(original, json.loads((source / "frame.json").read_bytes()))
+        self.assertEqual(saved_edit, self.sidecar(1, "untouched").read_bytes())
+        self.assertFalse(self.sidecar(1, "empty").exists())
+        self.sidecar(1).write_text(json.dumps({**imported, "checked": True}))
+        self.assertEqual(1, self.agent.review.inspect_workspace(self.scope, 1)["unchanged"])
+
     def test_changes_invalid_atomic_replacement_assignment_switch_and_deletion(self):
         self.agent.activity_service.start()
         first = self.sidecar(1)

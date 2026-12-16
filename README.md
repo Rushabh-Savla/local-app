@@ -192,6 +192,12 @@ Do not put the server URL into `config.env` unless a helper script specifically 
 4. When the app restarts, the last-entered credentials are restored automatically.
 5. The app fetches assigned batches from the central platform and uploads completed work.
 
+### Load existing NAS labels when a download only contains images
+
+Set `ANNOTATION_NAS_ROOT` in the workstation's `.env` to the local mount that contains the assignment paths shown in the app. For example, if the server reports `ai_data_collection/dogs/assignment_74` and the folder is mounted at `/mnt/nas_data/ai_data_collection/dogs/assignment_74`, set `ANNOTATION_NAS_ROOT="/mnt/nas_data"`.
+
+Restart the Local App and click **Download Assigned Images** for the assignment again. The app fills in missing JSON labels from the mounted assignment's `images` folder, including nested paths. Existing local labels take precedence. Imported labels start as **Pending** in X-AnyLabeling.
+
 ---
 
 ## Production-Ready Notes
