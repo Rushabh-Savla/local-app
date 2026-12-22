@@ -10,7 +10,7 @@ This app is designed to be run locally on a workstation and is not a Dockerized 
 
 - Python 3.10 or newer is recommended
 - Tkinter support for the desktop GUI
-- [X-AnyLabeling 4.3.4](#x-anylabeling-setup) for editing labels and marking review checkpoints
+- [X-AnyLabeling 4.3.4](#x-anylabeling-setup) for editing and reviewing labels
 - Access to the central annotation platform running at a known server URL
 - Local folder permissions for the workspace storage path
 
@@ -213,7 +213,7 @@ This keeps the project portable across different laptops and PCs while remaining
 
 ## X-AnyLabeling Setup
 
-> **Required version:** Use only the existing Python installation of **X-AnyLabeling 4.3.4** for this workflow. Keep that version when updating the Local App. The review indicators and **Ctrl+Alt+K** checkpoint workflow were verified with this version on Linux. Avoid switching to another version or a standalone build.
+> **Required version:** Use the Python installation of **X-AnyLabeling 4.3.4** for this workflow. Keep that version when updating the Local App. Opening the next assigned image automatically checks the previous saved annotation.
 
 ### Use the existing installation or set up a new PC
 
@@ -248,7 +248,7 @@ git pull --ff-only origin main
 ./run_gui.sh
 ```
 
-Keep your existing `.env` and workspace. Update the desktop dependencies in `.venv` and keep the editor at **4.3.4** in its separate environment. After restarting, open an assignment from the Local App and verify the green crosshair, the **Passed** status dot, and **Ctrl+Alt+K** on a test batch.
+Keep your existing `.env` and workspace. Update the desktop dependencies in `.venv` and keep the editor at **4.3.4** in its separate environment. After restarting, open a test assignment from the Local App and verify that the first image becomes **Passed** when the second opens.
 
 ### Show the green crosshair on a new workstation
 
@@ -260,7 +260,7 @@ X-AnyLabeling saves this preference on each workstation. Repeat these steps on e
 
 ### Mark an image as passed
 
-Open an image, save its labels, then select **Passed** under **Status**. The status dot beside its filename turns green. Freshly downloaded labels start as **Pending**. To mark the current image and earlier eligible images in the batch, press **Ctrl+Alt+K** after launching the Python installation of X-AnyLabeling from the Local App.
+Open the assignment from the Local App. Review the image and save any edits. When the next assigned image opens, the previous saved annotation becomes **Passed** and its review dot turns green. Press **Ctrl+Alt+K** or select **Passed** under **Status** to check the current image, including the last image in the batch. Automatic review leaves **Check Failed** images flagged for correction.
 
 ## Annotation Activity
 

@@ -460,6 +460,24 @@ class AnnotationDesktopApp(tk.Tk):
             self.nas_status_service.subscribe(self._on_nas_status_update)
             self.nas_status_service.start_polling()
 
+        # 5c. Background Step-by-Step Batch Downloader Service
+        from annotator_agent.storage import BackgroundBatchDownloader
+        self.batch_downloader = BackgroundBatchDownloader(
+            agent_provider=lambda: self.agent if getattr(self, "is_logged_in", False) else None,
+            target_provider=lambda: (
+                (self.selected_assignment.get("id"), bool(self.selected_assignment.get("_rework")))
+                if getattr(self, "selected_assignment", None)
+                else (None, False)
+            ),
+            on_batch_loaded=lambda aid, count: (
+                self.central_log(f"Auto-downloaded {count} next image(s) in background."),
+                self.safe_after(0, self.central_refresh_status, False),
+            ),
+            poll_interval=15.0,
+            step_size=100,
+        )
+        self.batch_downloader.start()
+
         self.protocol("WM_DELETE_WINDOW", self._on_app_close)
 
         # 6. Global Ergonomic Keyboard Shortcuts
@@ -2812,6 +2830,11 @@ class AnnotationDesktopApp(tk.Tk):
 
     def _on_app_close(self) -> None:
         """Stop background polling cleanly on application exit."""
+        if getattr(self, "batch_downloader", None) is not None:
+            try:
+                self.batch_downloader.stop()
+            except Exception:
+                pass
         if getattr(self, "nas_status_service", None) is not None:
             try:
                 self.nas_status_service.stop_polling()
@@ -3062,8 +3085,8 @@ class AnnotationDesktopApp(tk.Tk):
                 self.hero_tag_var.set("STEP 2 OF 4 — DRAW LABELS IN XANYLABELING")
             self.wf_next_title_var.set(f"Step 2: Label in XAnyLabeling ({total_jsons}/{total_imgs} JSONs Saved — {pct:.0f}%)")
             self.wf_next_desc_var.set(
-                "Save labels with Ctrl+S. Press Ctrl+Alt+K to mark the current image and earlier images "
-                "with saved annotations as checked."
+                "Save labels with Ctrl+S. Opening the next image marks the previous saved annotation as "
+                "checked. Press Ctrl+Alt+K to mark the final image Passed."
             )
             self.wf_next_action_btn_text.set("2. Open XAnyLabeling Tool")
             self.btn_resume_review.pack_forget()
@@ -3071,8 +3094,8 @@ class AnnotationDesktopApp(tk.Tk):
                 self.btn_secondary_action.pack_forget()
                 self.wf_next_title_var.set("Correct Returned Annotations" if rework_items else "Review Existing Annotations")
                 self.wf_next_desc_var.set(
-                    "Review images in order. Press Ctrl+Alt+K at the last image you reviewed to mark "
-                    "the range through that image. Submit Checked Images when you finish."
+                    "Review images in order. Opening the next image marks the previous saved annotation "
+                    "as checked. Press Ctrl+Alt+K on the final image, then Submit Checked Images."
                 )
                 self.wf_next_action_btn_text.set("Resume X-AnyLabeling")
             self.btn_main_action.configure(command=self.central_launch_xany, state="normal", bg=self.C_DANGER if rework_items else self.C_PRIMARY)
@@ -3214,9 +3237,36 @@ class AnnotationDesktopApp(tk.Tk):
             pass
         finally:
             self._nas_tick_counter = getattr(self, "_nas_tick_counter", 0) + 1
-            if self._nas_tick_counter % 6 == 0:  # Refresh metrics every 30s
+            if self._nas_tick_counter % 6 == 0:  # Refresh metrics & check 50% auto-prefetch every 30s
                 self._refresh_workstation_metrics()
+                self._maybe_trigger_prefetch()
             self._schedule_workspace_tick()
+
+    def _maybe_trigger_prefetch(self) -> None:
+        if getattr(self, "_prefetch_running", False):
+            return
+        agent = getattr(self, "agent", None)
+        active = getattr(self, "selected_assignment", None)
+        if not agent or not active or not getattr(self, "is_logged_in", False):
+            return
+        aid = active.get("id")
+        rework = bool(active.get("_rework"))
+        if not aid:
+            return
+        self._prefetch_running = True
+
+        def run():
+            try:
+                loaded = agent.maybe_prefetch_next_batch(aid, rework=rework)
+                if loaded > 0:
+                    self.central_log(f"Auto-prefetched {loaded} next image(s) into RAM (50% threshold reached).")
+                    self.safe_after(0, self.central_refresh_status, False)
+            except Exception:
+                pass
+            finally:
+                self._prefetch_running = False
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _on_global_return_key(self, event=None) -> None:
         focused = self.focus_get()
@@ -3386,7 +3436,8 @@ class AnnotationDesktopApp(tk.Tk):
                     messagebox.showinfo(
                         "Submit Checked Images",
                         f'{self._daily_review_text(report)}\n\n'
-                        'Press Ctrl+Alt+K at the last image you reviewed to mark the range through it.',
+                        'Opening the next image checks the previous saved annotation. '
+                        'Press Ctrl+Alt+K to check the current image before closing.',
                     )
                 elif has_saved_annotations and (agent.display_assignment_id, agent.display_rework) == (assignment_id, rework):
                     if messagebox.askyesno("Submit Saved Annotations", "Submit the saved annotations now?"):

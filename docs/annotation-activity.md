@@ -9,7 +9,7 @@ A successfully changed file advances its version. **JSON files created** and **J
 
 ## End-of-day review and resume
 
-1. Open your assignment in the Local App, then open X-AnyLabeling from the workflow. Work through the assigned batch in order and save any labels you create or edit. Press **Ctrl+Alt+K** at a checkpoint to mark the current image and all earlier eligible images in the batch’s opening order. Corrected and unchanged labels both qualify. **Check Failed** and images without a usable saved annotation are skipped. The **Check Passed** menu action still marks one image.
+1. Open your assignment from the Local App and work through the batch in order. Save any labels you create or edit. When the next assigned image opens successfully, the previous image’s saved annotation becomes **Passed**. Corrected and unchanged labels both qualify. Automatic review leaves **Check Failed** images flagged and images without usable saved labels pending. Press **Ctrl+Alt+K** or select **Passed** under **Status** to check the current image, including the final image.
 2. When you close X-AnyLabeling, confirm **Submit Checked Images** in the Local App. The same button is available on the assignment screen if you want to retry later. A failed request leaves unsent work available. The summary counts only server-acknowledged submissions as sent for validation.
 3. The next day, select the same assignment and click **Resume X-AnyLabeling**. Acknowledged images with unchanged local files are released from the editing workspace. Finish the downloaded remainder before downloading the next batch.
 
@@ -94,7 +94,7 @@ python -m pip install -r requirements_agent.txt -r ../platform-test/web-app/requ
 ANNOTATION_WEB_APP=../platform-test/web-app python -m unittest discover -s tests -v
 ```
 
-The tests cover the 3,000-image scenario, checked-submission retry, bundle download, JSON creation, five changed saves of one image, unchanged replacement, invalid and empty JSON, deletion, assignment switching, concurrent assignment workspaces, legacy workspace migration, offline/restart recovery, idempotent replay, a 252-event backlog, and reviewer-requested re-annotation and approval. The integration suite uses an isolated Web App and staged fixture sidecars. The 3,000-image test marks a checkpoint at image 1,500 and verifies the submission and next-day resume. The installed X-AnyLabeling 4.3.4 was also tested with Ctrl+Alt+K at image 50. The desktop startup and screenshots were also checked with the assignment API temporarily unavailable.
+The tests cover the 3,000-image scenario, checked-submission retry, bundle download, JSON creation, five changed saves of one image, unchanged replacement, invalid and empty JSON, deletion, assignment switching, concurrent assignment workspaces, legacy workspace migration, offline/restart recovery, idempotent replay, a 252-event backlog, and reviewer-requested re-annotation and approval. The integration suite uses an isolated Web App and staged fixture sidecars. The 3,000-image test checks the first 1,500 saved annotations individually and verifies submission and next-day resume.
 
 On a deployed server, PostgreSQL can verify that the last saves arrived and count distinct images worked on for an assignment.
 

@@ -20,6 +20,12 @@ from annotator_agent.activity import AnnotationActivityService, AnnotationActivi
 from annotator_agent.api_client import AnnotationServerClient
 from annotator_agent.local_cache import LocalAgentCache
 from annotator_agent.review import ACCEPTED, ReviewHandoff, read_annotation
+from annotator_agent.storage import (
+    SsdArchiveStore,
+    compute_ram_batch_limit,
+    compute_sha256,
+    ram_root_dir,
+)
 from annotator_agent.xany_checkpoint import installed_editor_runner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -115,7 +121,10 @@ class AnnotatorAgent:
         self.token_file = self.state_dir / "agent_token.json"
 
         self._ensure_paths()
+        self.ram_root = ram_root_dir(self.root)
+        self.ram_root.mkdir(parents=True, exist_ok=True)
         self.cache = LocalAgentCache(self.state_dir / "agent_cache.db")
+        self.ssd_archive = SsdArchiveStore(self.state_dir / "agent_cache.db", self.batches_dir / "ssd_archive")
         self.client = AnnotationServerClient(base_url=self.server_url)
         self._load_token()
         self.activity = AnnotationActivityStore(self.cache)
@@ -141,6 +150,13 @@ class AnnotatorAgent:
         ).hexdigest()
 
     def workspace_for(self, assignment_id, scope=None, *, rework=False):
+        scope = scope or self.activity_scope
+        if assignment_id is None or scope is None:
+            return self.legacy_dir
+        folder = "reannotation" if rework else "workspaces"
+        return self.ram_root / folder / scope / str(int(assignment_id))
+
+    def legacy_workspace_for(self, assignment_id, scope=None, *, rework=False):
         scope = scope or self.activity_scope
         if assignment_id is None or scope is None:
             return self.legacy_dir
@@ -358,7 +374,18 @@ class AnnotatorAgent:
         if not eligible:
             return 0
 
-        effective_limit = limit or self.batch_size or 2000
+        # Recover any committed SSD pairs and drafts before downloading
+        self.recover_assignment_state(assignment_id, scope, rework=rework, items=eligible, allow_download=False)
+
+        requested_limit = limit or self.batch_size or 2000
+        present_ids = {item["file_id"] for item, _, _ in mapped_images(workspace, eligible)}
+        not_yet_downloaded = [item for item in eligible if item["file_id"] not in present_ids]
+        effective_limit = compute_ram_batch_limit(
+            not_yet_downloaded or eligible,
+            requested_limit,
+            ram_path=workspace,
+            max_chunk_items=250,
+        )
         by_path = {}
         flat_counts = Counter(Path(item["relative_path"]).name for item in items)
         flat_labels = Counter(Path(item["relative_path"]).with_suffix(".json").name for item in items)
@@ -377,7 +404,9 @@ class AnnotatorAgent:
         workspace.mkdir(parents=True, exist_ok=True)
         imported_sidecars = []
         queue = "rework" if rework else "original"
-        bundle = self.batches_dir / f"assignment_{scope}_{assignment_id}_{queue}.zip"
+        ram_bundles_dir = self.ram_root / "bundles"
+        ram_bundles_dir.mkdir(parents=True, exist_ok=True)
+        bundle = ram_bundles_dir / f"assignment_{scope}_{assignment_id}_{queue}.zip"
 
         def on_stream_progress(downloaded, total):
             if progress_callback and total:
@@ -614,10 +643,102 @@ class AnnotatorAgent:
             return image_dir, image_dir
         return workspace, workspace
 
+    def recover_assignment_state(
+        self,
+        assignment_id: int,
+        scope: Optional[str] = None,
+        *,
+        rework: bool = False,
+        items: Optional[List[Dict[str, Any]]] = None,
+        allow_download: bool = True,
+    ) -> Dict[str, int]:
+        """Restore committed Passed pairs and saved drafts from SSD into RAM workspace."""
+        scope = scope or self.activity_scope
+        if not scope:
+            return {"passed_restored": 0, "drafts_restored": 0}
+        workspace = self.workspace_for(assignment_id, scope, rework=rework)
+        workspace.mkdir(parents=True, exist_ok=True)
+        arch_dir = self.ssd_archive.archive_dir(scope, assignment_id, rework=rework)
+        self.ssd_archive.cleanup_incomplete_writes(arch_dir)
+
+        passed_restored = 0
+        drafts_restored = 0
+
+        passed_pairs = self.ssd_archive.get_passed_pairs(scope, assignment_id)
+        for image_id, row in passed_pairs.items():
+            if row["submitted_at"] is not None:
+                continue
+            src_img = Path(row["image_path"])
+            src_json = Path(row["json_path"])
+            if not (src_img.is_file() and src_json.is_file()):
+                continue
+            dst_img = workspace / row["relative_path"]
+            dst_json = dst_img.with_suffix(".json")
+            dst_img.parent.mkdir(parents=True, exist_ok=True)
+            if not dst_img.exists():
+                shutil.copy2(src_img, dst_img)
+            if not dst_json.exists():
+                shutil.copy2(src_json, dst_json)
+            passed_restored += 1
+
+        drafts = self.ssd_archive.get_drafts(scope, assignment_id)
+        for image_id, row in drafts.items():
+            if image_id in passed_pairs:
+                continue
+            src_draft = Path(row["draft_path"])
+            if not src_draft.is_file():
+                continue
+            dst_img = workspace / row["relative_path"]
+            dst_json = dst_img.with_suffix(".json")
+            dst_img.parent.mkdir(parents=True, exist_ok=True)
+            if not dst_img.exists() and allow_download:
+                try:
+                    raw = self.client.download_image(assignment_id, image_id)
+                    expected_cs = row["image_checksum"]
+                    actual_cs = hashlib.sha256(raw).hexdigest()
+                    if not expected_cs or expected_cs == actual_cs:
+                        dst_img.write_bytes(raw)
+                except Exception as exc:
+                    logger.debug("Could not re-download draft image %s: %s", image_id, exc)
+            if dst_img.is_file() and not dst_json.exists():
+                shutil.copy2(src_draft, dst_json)
+                drafts_restored += 1
+
+        return {"passed_restored": passed_restored, "drafts_restored": drafts_restored}
+
+    def maybe_prefetch_next_batch(self, assignment_id: int, *, rework: bool = False) -> int:
+        """Automatically download the next RAM batch once >=50% of current batch is Passed/Submitted."""
+        scope = self.activity_scope
+        if not scope:
+            return 0
+        manifest = self.client.get_assignment_manifest(assignment_id)
+        items = [
+            it for it in manifest.get("items", [])
+            if _is_rework_item(it) == rework and manifest_workflow(it) not in ACCEPTED
+        ]
+        if not items:
+            return 0
+        workspace = self.workspace_for(assignment_id, scope, rework=rework)
+        present = list(mapped_images(workspace, items))
+        present_ids = {it["file_id"] for it, _, _ in present}
+        remaining = [it for it in items if it["file_id"] not in present_ids]
+        if not present or not remaining:
+            return 0
+
+        passed_pairs = self.ssd_archive.get_passed_pairs(scope, assignment_id)
+        completed_in_batch = sum(1 for it, _, _ in present if it["file_id"] in passed_pairs)
+        if completed_in_batch * 2 < len(present):
+            return 0
+
+        chunk = compute_ram_batch_limit(remaining, min(2000, len(remaining)), ram_path=workspace, max_chunk_items=250)
+        return self.fetch_batch(assignment_id, limit=chunk, rework=rework)
+
     def launch_xanylabeling(self, assignment_id: Optional[int] = None, *, rework=False) -> Optional[subprocess.Popen]:
         """Launch XAnyLabeling directly on local batch directory with auto-loading and safety flags."""
         workspace = self.workspace_for(assignment_id, rework=rework) if assignment_id is not None else self.current_dir
         scope = self.activity_scope
+        if assignment_id is not None and scope:
+            self.recover_assignment_state(assignment_id, scope, rework=rework, allow_download=True)
         with self.activity_service.workspace_lock:
             filename_target, output_dir = self.prepare_xanylabeling_workspace(workspace)
             if assignment_id is not None:
@@ -643,14 +764,17 @@ class AnnotatorAgent:
             if assignment_id is not None and scope:
                 interpreter = installed_editor_runner(exe)
                 if interpreter:
+                    arch_dir = self.ssd_archive.archive_dir(scope, assignment_id, rework=rework)
                     cmd = [
                         *interpreter, "-E", str(Path(__file__).with_name("xany_checkpoint.py").resolve()),
                         "--workspace", str(workspace), "--database", str(self.cache.db_path),
+                        "--archive", str(arch_dir),
                         "--scope", scope, "--assignment", str(assignment_id),
+                        *(["--rework"] if rework else []),
                         "--editor", exe, "--", *editor_args,
                     ]
                 else:
-                    logger.info("Range checkpoints require the Python installation of X-AnyLabeling.")
+                    logger.info("Automatic review requires the Python installation of X-AnyLabeling.")
 
             logger.info(f"Launching XAnyLabeling directly: {' '.join(cmd)}")
             proc = subprocess.Popen(cmd, cwd=str(output_dir), env=env)
@@ -697,6 +821,7 @@ class AnnotatorAgent:
             self._separate_returned_files(scope, assignment_id, manifest_items)
         selected_items = [item for item in manifest_items if _is_rework_item(item) == rework]
         mapped = list(mapped_images(workspace, selected_items))
+        ssd_passed = self.ssd_archive.get_passed_pairs(scope, assignment_id) if scope else {}
 
         submitted = 0
         errors = 0
@@ -708,9 +833,13 @@ class AnnotatorAgent:
         checked_rows = []
         already_accepted = {}
         for item, _, local_json in mapped:
+            file_id = item["file_id"]
+            if checked_only and file_id in ssd_passed:
+                ssd_json = Path(ssd_passed[file_id]["json_path"])
+                if ssd_json.is_file():
+                    local_json = ssd_json
             if not local_json.is_file():
                 continue
-            file_id = item["file_id"]
             annotation_file_ids.add(file_id)
             try:
                 with self.activity_service.workspace_lock:
@@ -757,7 +886,20 @@ class AnnotatorAgent:
         def mark_submitted(file_id):
             self.cache.mark_submitted(assignment_id, file_id)
             self.activity.submitted(scope, assignment_id, file_id, *versions.get(file_id, (0, None)))
+            if scope and file_id in ssd_passed:
+                rev_hash = ssd_passed[file_id]["revision_hash"]
+                self.ssd_archive.mark_submitted(scope, assignment_id, file_id, rev_hash)
             submitted_file_ids.add(file_id)
+
+        # Clean submitted images/JSONs from RAM workspace after server acknowledgment
+        def _cleanup_ram_submitted():
+            for item, local_img, local_json in mapped:
+                if item["file_id"] in submitted_file_ids:
+                    for p in (local_img, local_json):
+                        try:
+                            p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
 
         if checked_only:
             self.review.record(scope, assignment_id, checked_rows)

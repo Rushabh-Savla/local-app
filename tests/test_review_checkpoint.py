@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from annotator_agent.xany_checkpoint import (
-    install_rectangle_compatibility, install_shape_flag_compatibility, passed_prefix, read_sidecar,
+    install_rectangle_compatibility, install_shape_flag_compatibility, mark_saved_annotation_passed,
 )
 
 
@@ -63,44 +63,29 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual({"task_type": "segmentation", "occluded": False}, second.to_dict()["flags"])
         self.assertEqual({"auto_annotated": True, "task_type": "detection", "occluded": True}, original["flags"])
 
-    def test_checkpoint_preserves_failed_unchanged_and_outside_range(self):
+    def test_automatic_review_only_changes_a_matching_saved_annotation(self):
         with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory)
-            order = [workspace / f"frame_{index:02d}.jpg" for index in range(1, 56)]
-            sidecars = {image: image.with_suffix(".json") for image in order}
-            for image, sidecar in sidecars.items():
-                sidecar.write_text(json.dumps({
-                    "imagePath": image.name,
-                    "shapes": [{"label": "car", "points": [[0, 0], [10, 10]]}],
-                    "metadata": {"keep": True},
-                    "checked": False,
-                }), encoding="utf-8")
-            failed = sidecars[order[11]]
-            failed.write_text(json.dumps({**read_sidecar(failed), "checked": "failed"}), encoding="utf-8")
-            before = failed.read_bytes()
-            sidecars[order[12]].unlink()
-            sidecars[order[13]].write_text("{}", encoding="utf-8")
+            image = Path(directory) / "frame.jpg"
+            sidecar = image.with_suffix(".json")
+            original = {"imagePath": image.name, "shapes": [], "metadata": {"keep": True}, "checked": False}
+            self.assertFalse(mark_saved_annotation_passed(image, sidecar))
+            for invalid in ({}, {**original, "imagePath": "other.jpg"}, {**original, "checked": "failed"}):
+                before = json.dumps(invalid).encode()
+                sidecar.write_bytes(before)
+                self.assertFalse(mark_saved_annotation_passed(image, sidecar))
+                self.assertEqual(before, sidecar.read_bytes())
 
-            marked, skipped = passed_prefix(order, order[49], sidecars)
-            self.assertEqual(46, len(marked))
-            self.assertEqual(3, skipped)
-            self.assertEqual(before, failed.read_bytes())
-            self.assertFalse(read_sidecar(sidecars[order[49]])["checked"])
-            self.assertFalse(read_sidecar(sidecars[order[50]])["checked"])
-            for image in marked:
-                data = read_sidecar(sidecars[image])
-                self.assertTrue(data["checked"])
-                self.assertEqual({"keep": True}, data["metadata"])
-                self.assertEqual("car", data["shapes"][0]["label"])
-
-            self.assertEqual(([], 3), passed_prefix(order, order[49], sidecars))
+            sidecar.write_text(json.dumps(original), encoding="utf-8")
+            self.assertTrue(mark_saved_annotation_passed(image, sidecar))
+            self.assertEqual({**original, "checked": True}, json.loads(sidecar.read_bytes()))
+            self.assertFalse(mark_saved_annotation_passed(image, sidecar))
 
     def test_assignment_launch_and_legacy_cache_without_preexisting_labels(self):
         from subprocess import Popen
         from unittest.mock import patch
 
         from annotator_agent.agent import AnnotatorAgent
-        from annotator_agent.xany_checkpoint import checkpoint_items
+        from annotator_agent.xany_checkpoint import assigned_review_items
 
         with tempfile.TemporaryDirectory() as directory:
             agent = AnnotatorAgent(server_url="http://127.0.0.1:9", local_root=directory)
@@ -121,9 +106,9 @@ class CheckpointTest(unittest.TestCase):
             self.assertFalse(agent.review.has_existing_labels(scope, 52))
             self.assertEqual([], agent.activity.items(scope, 52))
             self.assertEqual([(123, "frame.jpg")], [
-                tuple(item) for item in checkpoint_items(agent.cache.db_path, scope, 52)
+                tuple(item) for item in assigned_review_items(agent.cache.db_path, scope, 52)
             ])
-            self.assertEqual([], checkpoint_items(agent.cache.db_path, "different-account", 52))
+            self.assertEqual([], assigned_review_items(agent.cache.db_path, "different-account", 52))
 
             launcher = Path(directory) / "xanylabeling"
             launcher.write_text("#!/usr/bin/env python3\n", encoding="utf-8")

@@ -16,7 +16,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from annotator_agent.agent import AnnotatorAgent
-from annotator_agent.xany_checkpoint import passed_prefix
+from annotator_agent.xany_checkpoint import mark_saved_annotation_passed
 
 WEB_APP = Path(os.environ.get(
     "ANNOTATION_WEB_APP", Path(__file__).resolve().parents[2] / "platform-test" / "web-app"
@@ -363,15 +363,12 @@ class AnnotationActivityIntegration(unittest.TestCase):
             data["shapes"][0]["label"] = "truck"
             sidecar.write_text(json.dumps(data), encoding="utf-8")
 
-        checkpoint_image = order[1499]
-        checkpoint_file = sidecars[checkpoint_image]
-        data = json.loads(checkpoint_file.read_bytes())
-        # X-AnyLabeling saves the current image, including any edits, before marking prior files.
-        data["checked"] = True
+        last_reviewed = sidecars[order[1499]]
+        data = json.loads(last_reviewed.read_bytes())
         data["shapes"][0]["points"] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
-        checkpoint_file.write_text(json.dumps(data), encoding="utf-8")
-        marked, skipped = passed_prefix(order, checkpoint_image, sidecars)
-        self.assertEqual((1499, 0), (len(marked), skipped))
+        last_reviewed.write_text(json.dumps(data), encoding="utf-8")
+        for image in order[:1500]:
+            self.assertTrue(mark_saved_annotation_passed(image, sidecars[image]))
 
         report = self.agent.sync_annotations(aid, 1, checked_only=True)
         self.assertEqual({
