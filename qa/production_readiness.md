@@ -31,7 +31,7 @@ Local SQLite tables: `cached_manifests`, `local_items`, `sync_queue`, `activity_
 
 ## Evidence and defects
 
-`python -m pytest -q` on this checkout after adding isolated local cache tests: **6 passed, 3 failed, 10 skipped**. The ten skipped cases require the companion Web App checkout. The workbook marks only matching executed cases as pass/fail; all other cases remain blocked or not executed. A prior run had 5 passed, 2 failed, and 10 skipped; the extra failure appeared when a test reused a persistent `/dev/shm` workspace from the prior run.
+Latest `python -m pytest -q` on this checkout: **12 passed, 5 failed, 10 skipped**. The ten skipped cases require the companion Web App checkout. The workbook records 74 distinct scenarios; a single automated test can cover more than one scenario, so its case totals differ from pytest's test-function totals. Each workbook row records either the observed result or the specific reason it was blocked or not executed. A prior run had 5 passed, 2 failed, and 10 skipped; the additional workspace failure appeared when a test reused a persistent `/dev/shm` directory from the prior run.
 
 | Defect | Related case | Severity / priority | Evidence, reproduction, expected and actual | Suggested resolution / status |
 |---|---|---|---|---|
@@ -41,9 +41,27 @@ Local SQLite tables: `cached_manifests`, `local_items`, `sync_queue`, `activity_
 | DEF-004 | QA-004 | Critical / High | Current `.env` uses an `http://` server URL, while login sends credentials and token over HTTP. Expected authenticated traffic over TLS. | Enforce HTTPS in deployment and test certificate validation; Open |
 | DEF-005 | QA-039 | Medium / Medium | Run `python -m pytest -q` twice. `test_assignment_launch_and_legacy_cache_without_preexisting_labels` fails on the second run with `FileExistsError` because its scope-derived `/dev/shm/nas_annotation_ram/workspaces/.../52` directory persists. Expected repeatable isolated test execution. | Give the test a unique scope or clean its own fixture workspace; Open |
 
+### What these problems mean in everyday use
+
+- **DEF-001, editor import:** A saved label file can contain a rectangle described by two opposite corners. The compatibility loader tries to infer an image filename even when the input has no filename, then crashes. In practice, importing certain label data could stop the review workflow before the annotator sees the image. The failing test uses an in-memory stream; a real editor file path may avoid this exact trigger, so the field impact needs confirmation.
+- **DEF-002, incorrect automatic pass:** The pass function accepts an empty JSON object and adds a `checked` flag. An incomplete or unrelated label file could therefore be treated as reviewed. This can make review counts appear better than the actual annotation quality. The fix should require valid annotation structure and a matching image before changing any file.
+- **DEF-003, readable saved password:** The app writes the entered password into JSON. Someone who can read that workstation file can recover the password; restrictive file permissions reduce exposure but do not encrypt it. Store the secret in the operating system credential store or stop saving it.
+- **DEF-004, unencrypted server connection:** This workstation's `SERVER_URL` starts with `http://`. Login credentials and bearer tokens sent to that server are not protected by TLS on the network. Configure and validate HTTPS for the server and workstation before real use.
+- **DEF-005, repeated test run failure:** A test creates the same RAM workspace path on every run and leaves it behind. The next run stops with “file already exists.” This is a test isolation defect, not proven user data loss. Give each test a unique scope and clean only its own fixture.
+
+### Proposed changes, separate from findings
+
+1. Validate sidecar structure and image identity before auto passing; add cases for empty, malformed, and mismatched JSON.
+2. Guard the optional input filename in the rectangle loader; preserve the original JSON when a filename is unavailable.
+3. Replace plaintext password persistence with an OS credential store or password reentry. Migrate or remove existing saved plaintext credentials safely.
+4. Configure a TLS endpoint and reject or clearly flag insecure authenticated URLs in production configuration.
+5. Isolate the `/dev/shm` test fixture and clean it after each run. Add a repeated-run check.
+
+No application logic fixes were made. The requested restriction requires separate approval for application-code changes. The added QA tests use temporary files or mocked HTTP responses and never submit data to the configured server.
+
 ## Security, performance, and release decision
 
-**NOT PRODUCTION READY.** The two failing tests concern annotation integrity. Plaintext password persistence and an HTTP authentication endpoint are critical security blockers. The companion server, server database, role enforcement, backup/restore, load capacity, deployment monitoring, and end-to-end business flows could not be verified. The local test run is insufficient to establish production readiness. No destructive tests or production data changes were made.
+**NOT PRODUCTION READY.** The two failing review tests concern annotation integrity. Plaintext password persistence and an HTTP authentication endpoint are critical security blockers. The companion server, server database, role enforcement, backup/restore, load capacity, deployment monitoring, and end-to-end business flows could not be verified. The local test run is insufficient to establish production readiness. No destructive tests or production data changes were made.
 
 Before release: resolve DEF-001 through DEF-004; run the integration suite with an isolated companion Web App and database; execute the workbook's remaining cases against a controlled staging environment; verify backup restore, authorization, load, NAS disconnect/reconnect, and telemetry. Application fixes require separate approval under the request's restrictions.
 
