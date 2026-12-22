@@ -161,6 +161,7 @@ def install_automatic_review(
     original_init = widget_class.__init__
     original_import = widget_class.import_image_folder
     original_load = widget_class.load_file
+    original_next = getattr(widget_class, "open_next_image", None)
     original_save = getattr(widget_class, "save_file", None)
     item_meta = item_meta or {}
 
@@ -219,11 +220,12 @@ def install_automatic_review(
             pass
         if qt_gui is not None:
             try:
+                shortcut_parent = widget.window() if hasattr(widget, "window") and widget.window() is not None else widget
                 widget._review_pass_shortcuts = []
                 for seq in ("Ctrl+Alt+K", "Ctrl+Return"):
-                    shortcut = qt_gui.QShortcut(qt_gui.QKeySequence(seq), widget)
+                    shortcut = qt_gui.QShortcut(qt_gui.QKeySequence(seq), shortcut_parent)
                     shortcut.setContext(qt_core.Qt.ShortcutContext.ApplicationShortcut)
-                    shortcut.activated.connect(lambda: _pass_current_image(widget))
+                    shortcut.activated.connect(lambda w=widget: _pass_current_image(w))
                     widget._review_pass_shortcuts.append(shortcut)
             except Exception:
                 pass
@@ -260,6 +262,11 @@ def install_automatic_review(
                     data = json.loads(sc_path.read_bytes())
                     if isinstance(data, dict):
                         cs = compute_sha256(img_path) if img_path.is_file() else None
+                        if data.get("checked") is True:
+                            data["checked"] = False
+                            sc_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                            if hasattr(lf_self, "checked"):
+                                lf_self.checked = False
                         ssd_store.save_draft(
                             scope,
                             assignment_id,
@@ -409,9 +416,26 @@ def install_automatic_review(
         _commit_and_mark_passed(widget, previous, sidecar, str(previous_path))
         return result
 
+    def open_next_image(widget, _value=False, load=True):
+        count = widget.file_list_widget.count() if hasattr(widget, "file_list_widget") else 0
+        at_final = False
+        if count > 0 and getattr(widget, "filename", None) is not None:
+            idx = widget.fn_to_index.get(str(widget.filename))
+            if idx is not None and idx + 1 >= count:
+                at_final = True
+        if at_final:
+            if not widget.may_continue():
+                return
+            _pass_current_image(widget)
+            return
+        if original_next is not None:
+            return original_next(widget, _value, load)
+
     widget_class.__init__ = bind
     widget_class.import_image_folder = import_folder
     widget_class.load_file = load
+    if original_next is not None:
+        widget_class.open_next_image = open_next_image
     if original_save is not None:
         widget_class.save_file = save_file
 

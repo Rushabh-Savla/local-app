@@ -128,6 +128,9 @@ def mapped_images(root, items):
 class AnnotationActivityStore:
     def __init__(self, cache):
         self.cache = cache
+        self._ensure_schema()
+
+    def _ensure_schema(self):
         with closing(self.connection()) as conn, conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS activity_device (
@@ -248,10 +251,17 @@ class AnnotationActivityStore:
                       item.get("rejection_reason")))
 
     def assignments(self, scope):
-        with closing(self.connection()) as conn:
-            return [dict(row) for row in conn.execute(
-                "SELECT * FROM activity_assignments WHERE scope=? ORDER BY assignment_id DESC", (scope,)
-            )]
+        try:
+            with closing(self.connection()) as conn:
+                return [dict(row) for row in conn.execute(
+                    "SELECT * FROM activity_assignments WHERE scope=? ORDER BY assignment_id DESC", (scope,)
+                )]
+        except sqlite3.OperationalError:
+            self._ensure_schema()
+            with closing(self.connection()) as conn:
+                return [dict(row) for row in conn.execute(
+                    "SELECT * FROM activity_assignments WHERE scope=? ORDER BY assignment_id DESC", (scope,)
+                )]
 
     def items(self, scope, assignment_id):
         with closing(self.connection()) as conn:

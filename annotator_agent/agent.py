@@ -952,6 +952,8 @@ class AnnotatorAgent:
                         logger.error(f"Fallback submit failed for file {itm['file_id']}: {sub_exc}")
                         errors += 1
 
+        _cleanup_ram_submitted()
+
         if checked_only:
             accepted_hashes = {file_id: versions[file_id][1] for file_id in submitted_file_ids}
             accepted_hashes.update(already_accepted)
