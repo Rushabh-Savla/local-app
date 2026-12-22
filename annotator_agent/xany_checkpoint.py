@@ -99,7 +99,7 @@ def install_shape_flag_compatibility(shape_class):
         data = original_serialize(shape)
         metadata = getattr(shape, "_annotation_flag_metadata", None)
         if metadata:
-            data["flags"] = {**(data["flags"] or {}), **metadata}
+            data["flags"] = {**(data.get("flags") or {}), **metadata}
         return data
 
     shape_class.load_from_dict = load
@@ -134,9 +134,14 @@ def install_rectangle_compatibility(label_file_module):
                     shape["points"] = rectangle_from_diagonal(points)
         return data
 
-    # The pinned editor uses json.load and json.dump in this module. Leave the
-    # shared json module and the editor's own saving code alone.
-    label_file_module.json = SimpleNamespace(load=load, dump=decoder.dump)
+    class _JsonProxy:
+        def load(self, file):
+            return load(file)
+
+        def __getattr__(self, name):
+            return getattr(decoder, name)
+
+    label_file_module.json = _JsonProxy()
 
 
 def install_automatic_review(
@@ -151,6 +156,7 @@ def install_automatic_review(
     assignment_id: int = 0,
     rework: bool = False,
     qt_gui=None,
+    label_file_cls=None,
 ):
     original_init = widget_class.__init__
     original_import = widget_class.import_image_folder
@@ -202,12 +208,23 @@ def install_automatic_review(
         widget._review_loaded_image = None
         widget._review_next_image = {}
         original_init(widget, *args, **kwargs)
+        # Ensure X-AnyLabeling auto-saves every edit immediately when navigating with D / A
+        try:
+            if isinstance(getattr(widget, "_config", None), dict):
+                widget._config["auto_save"] = True
+            actions = getattr(widget, "actions", None)
+            if actions is not None and hasattr(actions, "save_auto"):
+                actions.save_auto.setChecked(True)
+        except Exception:
+            pass
         if qt_gui is not None:
             try:
-                shortcut = qt_gui.QShortcut(qt_gui.QKeySequence("Ctrl+Alt+K"), widget)
-                shortcut.setContext(qt_core.Qt.ShortcutContext.ApplicationShortcut)
-                shortcut.activated.connect(lambda: _pass_current_image(widget))
-                widget._review_pass_shortcut = shortcut
+                widget._review_pass_shortcuts = []
+                for seq in ("Ctrl+Alt+K", "Ctrl+Return"):
+                    shortcut = qt_gui.QShortcut(qt_gui.QKeySequence(seq), widget)
+                    shortcut.setContext(qt_core.Qt.ShortcutContext.ApplicationShortcut)
+                    shortcut.activated.connect(lambda: _pass_current_image(widget))
+                    widget._review_pass_shortcuts.append(shortcut)
             except Exception:
                 pass
 
@@ -228,8 +245,41 @@ def install_automatic_review(
             return
         _commit_and_mark_passed(widget, current, sidecar, str(widget.image_path))
 
+    sidecar_to_image = {sc: img for img, sc in sidecars.items()}
+    if label_file_cls is not None and hasattr(label_file_cls, "save"):
+        original_lf_save = label_file_cls.save
+
+        def lf_save(lf_self, filename, *args, **kwargs):
+            res = original_lf_save(lf_self, filename, *args, **kwargs)
+            try:
+                sc_path = Path(filename).resolve()
+                img_path = sidecar_to_image.get(sc_path)
+                if img_path and ssd_store is not None and img_path in item_meta and sc_path.is_file():
+                    from annotator_agent.storage import compute_sha256
+                    meta = item_meta[img_path]
+                    data = json.loads(sc_path.read_bytes())
+                    if isinstance(data, dict):
+                        cs = compute_sha256(img_path) if img_path.is_file() else None
+                        ssd_store.save_draft(
+                            scope,
+                            assignment_id,
+                            meta["file_id"],
+                            meta["relative_path"],
+                            data,
+                            image_checksum=cs,
+                            rework=rework,
+                        )
+            except Exception as exc:
+                print(f"Draft SSD save warning: {exc}", file=sys.stderr)
+            return res
+
+        label_file_cls.save = lf_save
+
     def save_file(widget, _value=False):
-        result = original_save(widget, _value) if original_save is not None else False
+        try:
+            result = original_save(widget, _value) if original_save is not None else False
+        except TypeError:
+            result = original_save(widget) if original_save is not None else False
         if not widget.image_path:
             return result
         current = Path(widget.image_path).resolve()
@@ -242,9 +292,12 @@ def install_automatic_review(
                     from annotator_agent.storage import compute_sha256
                     cs = compute_sha256(current) if current.is_file() else None
                     # If re-edited after passing, mark pending until passed again
-                    if data.get("checked") is True and widget.dirty is False:
+                    if data.get("checked") is True:
                         data["checked"] = False
                         sidecar.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                        if getattr(widget, "label_file", None) is not None:
+                            with suppress(Exception):
+                                widget.label_file.checked = False
                         _set_item_green_dot(widget, str(widget.image_path), False)
                     ssd_store.save_draft(
                         scope,
@@ -255,8 +308,8 @@ def install_automatic_review(
                         image_checksum=cs,
                         rework=rework,
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"save_file SSD sync warning: {exc}", file=sys.stderr)
         return result
 
     def import_folder(widget, directory, pattern=None, load=True):
@@ -274,9 +327,68 @@ def install_automatic_review(
             }
         return result
 
+    def _force_sync_canvas_to_sidecar(widget, img_path: Path, sidecar: Path) -> None:
+        """Ensure disk sidecar matches widget.canvas.shapes if editor save skipped or failed."""
+        canvas = getattr(widget, "canvas", None)
+        if canvas is None or not hasattr(canvas, "shapes") or not sidecar.is_file():
+            return
+        try:
+            disk_data = json.loads(sidecar.read_bytes())
+            if not isinstance(disk_data, dict):
+                return
+            canvas_shapes = [s.to_dict() for s in canvas.shapes]
+            if len(disk_data.get("shapes", [])) != len(canvas_shapes) or widget.dirty:
+                disk_data["shapes"] = canvas_shapes
+                disk_data["checked"] = False
+                sidecar.write_text(json.dumps(disk_data, ensure_ascii=False, indent=2), encoding="utf-8")
+                if getattr(widget, "label_file", None) is not None:
+                    with suppress(Exception):
+                        widget.label_file.checked = False
+                if hasattr(widget, "set_clean"):
+                    with suppress(Exception):
+                        widget.set_clean()
+                else:
+                    widget.dirty = False
+                if ssd_store is not None and img_path in item_meta:
+                    from annotator_agent.storage import compute_sha256
+                    meta = item_meta[img_path]
+                    cs = compute_sha256(img_path) if img_path.is_file() else None
+                    ssd_store.save_draft(
+                        scope,
+                        assignment_id,
+                        meta["file_id"],
+                        meta["relative_path"],
+                        disk_data,
+                        image_checksum=cs,
+                        rework=rework,
+                    )
+        except Exception as exc:
+            print(f"Force canvas sync warning: {exc}", file=sys.stderr)
+
     def load(widget, filename=None):
         previous = widget._review_loaded_image
         previous_path = widget.image_path
+        if (
+            not widget._review_loading_folder and previous is not None
+            and previous_path and previous == Path(previous_path).resolve()
+        ):
+            target_sc = sidecars.get(previous) or previous.with_suffix(".json")
+            if widget.dirty:
+                try:
+                    if original_save is not None:
+                        save_file(widget)
+                    if widget.dirty and hasattr(widget, "save_labels") and target_sc:
+                        if widget.save_labels(str(target_sc)):
+                            if hasattr(widget, "set_clean"):
+                                widget.set_clean()
+                            else:
+                                widget.dirty = False
+                except Exception as exc:
+                    print(f"Auto-save on navigation failed: {exc}", file=sys.stderr)
+                    with suppress(Exception):
+                        widget.status(f"Auto-save failed: {exc}", 6000)
+            if target_sc is not None:
+                _force_sync_canvas_to_sidecar(widget, previous, target_sc)
         label = widget.label_file
         eligible = (
             not widget._review_loading_folder and previous is not None
@@ -382,6 +494,7 @@ def main():
             assignment_id=args.assignment,
             rework=args.rework,
             qt_gui=QtGui,
+            label_file_cls=getattr(label_file, "LabelFile", None),
         )
     except (ImportError, AttributeError, sqlite3.Error) as exc:
         print(f"X-AnyLabeling automatic review unavailable: {exc}", file=sys.stderr)
