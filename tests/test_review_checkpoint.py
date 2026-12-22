@@ -88,6 +88,10 @@ class CheckpointTest(unittest.TestCase):
         from annotator_agent.xany_checkpoint import assigned_review_items
 
         with tempfile.TemporaryDirectory() as directory:
+            # Keep RAM workspaces inside this test's temporary directory.
+            ram_patch = patch("annotator_agent.agent.ram_root_dir", return_value=Path(directory) / "ram")
+            ram_patch.start()
+            self.addCleanup(ram_patch.stop)
             agent = AnnotatorAgent(server_url="http://127.0.0.1:9", local_root=directory)
             self.addCleanup(agent.client._client.close)
             agent.client.token = "fixture"
@@ -127,6 +131,10 @@ class CheckpointTest(unittest.TestCase):
         from annotator_agent.agent import AnnotatorAgent
 
         with tempfile.TemporaryDirectory() as directory:
+            # Keep RAM workspaces inside this test's temporary directory.
+            ram_patch = patch("annotator_agent.agent.ram_root_dir", return_value=Path(directory) / "ram")
+            ram_patch.start()
+            self.addCleanup(ram_patch.stop)
             agent = AnnotatorAgent(server_url="http://127.0.0.1:9", local_root=directory)
             self.addCleanup(agent.client._client.close)
             claims = base64.urlsafe_b64encode(b'{"uid":10}').decode()

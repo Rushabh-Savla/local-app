@@ -1,0 +1,1579 @@
+[
+  {
+    "file": ".env.example",
+    "bytes": 704
+  },
+  {
+    "file": ".gitignore",
+    "bytes": 204
+  },
+  {
+    "file": "AnnotationApp.desktop",
+    "bytes": 465
+  },
+  {
+    "file": "README.md",
+    "bytes": 9745
+  },
+  {
+    "file": "annotator_agent/__init__.py",
+    "bytes": 0,
+    "functions": []
+  },
+  {
+    "file": "annotator_agent/activity.py",
+    "bytes": 33901,
+    "functions": [
+      {
+        "name": "utc_timestamp",
+        "line": 48
+      },
+      {
+        "name": "json_metadata",
+        "line": 52
+      },
+      {
+        "name": "manifest_workflow",
+        "line": 91
+      },
+      {
+        "name": "mapped_images",
+        "line": 104
+      },
+      {
+        "name": "__init__",
+        "line": 27
+      },
+      {
+        "name": "on_moved",
+        "line": 30
+      },
+      {
+        "name": "on_closed",
+        "line": 34
+      },
+      {
+        "name": "__init__",
+        "line": 129
+      },
+      {
+        "name": "_ensure_schema",
+        "line": 133
+      },
+      {
+        "name": "connection",
+        "line": 209
+      },
+      {
+        "name": "register",
+        "line": 214
+      },
+      {
+        "name": "assignments",
+        "line": 253
+      },
+      {
+        "name": "items",
+        "line": 266
+      },
+      {
+        "name": "_event",
+        "line": 273
+      },
+      {
+        "name": "observe",
+        "line": 293
+      },
+      {
+        "name": "observe_batch",
+        "line": 296
+      },
+      {
+        "name": "_observe",
+        "line": 308
+      },
+      {
+        "name": "archive_submission",
+        "line": 356
+      },
+      {
+        "name": "submitted",
+        "line": 379
+      },
+      {
+        "name": "restore_content",
+        "line": 417
+      },
+      {
+        "name": "workspace_cleaned",
+        "line": 426
+      },
+      {
+        "name": "pending",
+        "line": 435
+      },
+      {
+        "name": "apply_receipt",
+        "line": 442
+      },
+      {
+        "name": "dashboard",
+        "line": 455
+      },
+      {
+        "name": "__init__",
+        "line": 485
+      },
+      {
+        "name": "start",
+        "line": 499
+      },
+      {
+        "name": "stop",
+        "line": 514
+      },
+      {
+        "name": "flush_observations",
+        "line": 519
+      },
+      {
+        "name": "_monitor",
+        "line": 523
+      },
+      {
+        "name": "_signature",
+        "line": 532
+      },
+      {
+        "name": "capture_completed",
+        "line": 542
+      },
+      {
+        "name": "_refresh_watches",
+        "line": 568
+      },
+      {
+        "name": "scan",
+        "line": 582
+      },
+      {
+        "name": "_deliver",
+        "line": 638
+      },
+      {
+        "name": "_review",
+        "line": 671
+      }
+    ]
+  },
+  {
+    "file": "annotator_agent/activity_view.py",
+    "bytes": 10007,
+    "functions": [
+      {
+        "name": "__init__",
+        "line": 9
+      },
+      {
+        "name": "show_reason",
+        "line": 73
+      },
+      {
+        "name": "display_time",
+        "line": 78
+      },
+      {
+        "name": "refresh",
+        "line": 83
+      },
+      {
+        "name": "loading_failed",
+        "line": 112
+      },
+      {
+        "name": "render",
+        "line": 116
+      },
+      {
+        "name": "read",
+        "line": 98
+      }
+    ]
+  },
+  {
+    "file": "annotator_agent/agent.py",
+    "bytes": 54522,
+    "functions": [
+      {
+        "name": "_load_env_if_present",
+        "line": 35
+      },
+      {
+        "name": "_is_rework_item",
+        "line": 66
+      },
+      {
+        "name": "_prepare_submission_task_types",
+        "line": 72
+      },
+      {
+        "name": "main",
+        "line": 1059
+      },
+      {
+        "name": "__init__",
+        "line": 101
+      },
+      {
+        "name": "_ensure_paths",
+        "line": 137
+      },
+      {
+        "name": "activity_scope",
+        "line": 144
+      },
+      {
+        "name": "workspace_for",
+        "line": 152
+      },
+      {
+        "name": "legacy_workspace_for",
+        "line": 159
+      },
+      {
+        "name": "current_dir",
+        "line": 167
+      },
+      {
+        "name": "_register_manifest",
+        "line": 170
+      },
+      {
+        "name": "list_assignments",
+        "line": 199
+      },
+      {
+        "name": "adopt_legacy_workspace",
+        "line": 206
+      },
+      {
+        "name": "_load_token",
+        "line": 231
+      },
+      {
+        "name": "_save_token",
+        "line": 245
+      },
+      {
+        "name": "login",
+        "line": 257
+      },
+      {
+        "name": "get_active_assignment",
+        "line": 263
+      },
+      {
+        "name": "get_nas_status",
+        "line": 271
+      },
+      {
+        "name": "get_rejected_items",
+        "line": 275
+      },
+      {
+        "name": "sync_manifest_rework",
+        "line": 288
+      },
+      {
+        "name": "_separate_returned_files",
+        "line": 318
+      },
+      {
+        "name": "fetch_batch",
+        "line": 351
+      },
+      {
+        "name": "_import_mounted_annotations",
+        "line": 481
+      },
+      {
+        "name": "find_xanylabeling",
+        "line": 545
+      },
+      {
+        "name": "_restore_rework",
+        "line": 579
+      },
+      {
+        "name": "prepare_xanylabeling_workspace",
+        "line": 599
+      },
+      {
+        "name": "recover_assignment_state",
+        "line": 646
+      },
+      {
+        "name": "maybe_prefetch_next_batch",
+        "line": 709
+      },
+      {
+        "name": "launch_xanylabeling",
+        "line": 736
+      },
+      {
+        "name": "sync_annotations",
+        "line": 799
+      },
+      {
+        "name": "status",
+        "line": 1013
+      },
+      {
+        "name": "clean_workspace",
+        "line": 1034
+      },
+      {
+        "name": "on_stream_progress",
+        "line": 411
+      },
+      {
+        "name": "mark_submitted",
+        "line": 886
+      },
+      {
+        "name": "_cleanup_ram_submitted",
+        "line": 895
+      }
+    ]
+  },
+  {
+    "file": "annotator_agent/api_client.py",
+    "bytes": 11630,
+    "functions": [
+      {
+        "name": "__init__",
+        "line": 16
+      },
+      {
+        "name": "__init__",
+        "line": 23
+      },
+      {
+        "name": "headers",
+        "line": 31
+      },
+      {
+        "name": "requires_login",
+        "line": 38
+      },
+      {
+        "name": "_request_for_session",
+        "line": 42
+      },
+      {
+        "name": "login",
+        "line": 58
+      },
+      {
+        "name": "get_my_assignments",
+        "line": 71
+      },
+      {
+        "name": "sync_annotation_activity",
+        "line": 80
+      },
+      {
+        "name": "get_datasets",
+        "line": 91
+      },
+      {
+        "name": "get_nas_status",
+        "line": 102
+      },
+      {
+        "name": "get_assignment_manifest",
+        "line": 113
+      },
+      {
+        "name": "download_image",
+        "line": 123
+      },
+      {
+        "name": "download_assignment_bundle",
+        "line": 139
+      },
+      {
+        "name": "submit_annotation",
+        "line": 175
+      },
+      {
+        "name": "submit_annotations_bulk",
+        "line": 199
+      },
+      {
+        "name": "declare_bulk_background",
+        "line": 221
+      },
+      {
+        "name": "declare_background",
+        "line": 239
+      },
+      {
+        "name": "send_heartbeat",
+        "line": 257
+      },
+      {
+        "name": "submit_completion",
+        "line": 275
+      }
+    ]
+  },
+  {
+    "file": "annotator_agent/local_cache.py",
+    "bytes": 6598,
+    "functions": [
+      {
+        "name": "__init__",
+        "line": 16
+      },
+      {
+        "name": "_get_connection",
+        "line": 21
+      },
+      {
+        "name": "_init_db",
+        "line": 27
+      },
+      {
+        "name": "save_manifest",
+        "line": 64
+      },
+      {
+        "name": "mark_downloaded",
+        "line": 82
+      },
+      {
+        "name": "mark_annotated",
+        "line": 90
+      },
+      {
+        "name": "mark_submitted",
+        "line": 98
+      },
+      {
+        "name": "get_pending_download_items",
+        "line": 107
+      },
+      {
+        "name": "get_assignment_status_summary",
+        "line": 124
+      },
+      {
+        "name": "clear_local_cache",
+        "line": 132
+      }
+    ]
+  },
+  {
+    "file": "annotator_agent/nas_status.py",
+    "bytes": 8681,
+    "functions": [
+      {
+        "name": "_format_checked_time",
+        "line": 30
+      },
+      {
+        "name": "is_connected",
+        "line": 26
+      },
+      {
+        "name": "__init__",
+        "line": 41
+      },
+      {
+        "name": "subscribe",
+        "line": 64
+      },
+      {
+        "name": "unsubscribe",
+        "line": 74
+      },
+      {
+        "name": "get_latest",
+        "line": 79
+      },
+      {
+        "name": "_notify",
+        "line": 83
+      },
+      {
+        "name": "_parse_response",
+        "line": 92
+      },
+      {
+        "name": "fetch_once",
+        "line": 133
+      },
+      {
+        "name": "_handle_backend_unavailable",
+        "line": 179
+      },
+      {
+        "name": "_next_delay",
+        "line": 203
+      },
+      {
+        "name": "start_polling",
+        "line": 210
+      },
+      {
+        "name": "trigger_refresh",
+        "line": 219
+      },
+      {
+        "name": "stop_polling",
+        "line": 225
+      },
+      {
+        "name": "_poll_loop",
+        "line": 233
+      }
+    ]
+  },
+  {
+    "file": "annotator_agent/review.py",
+    "bytes": 10081,
+    "functions": [
+      {
+        "name": "review_day",
+        "line": 13
+      },
+      {
+        "name": "annotation_signature",
+        "line": 17
+      },
+      {
+        "name": "read_annotation",
+        "line": 53
+      },
+      {
+        "name": "__init__",
+        "line": 61
+      },
+      {
+        "name": "capture_baselines",
+        "line": 79
+      },
+      {
+        "name": "has_existing_labels",
+        "line": 97
+      },
+      {
+        "name": "record",
+        "line": 106
+      },
+      {
+        "name": "acknowledge",
+        "line": 126
+      },
+      {
+        "name": "check_date",
+        "line": 140
+      },
+      {
+        "name": "summary",
+        "line": 143
+      },
+      {
+        "name": "inspect_workspace",
+        "line": 156
+      },
+      {
+        "name": "remove_submitted",
+        "line": 190
+      }
+    ]
+  },
+  {
+    "file": "annotator_agent/storage.py",
+    "bytes": 15449,
+    "functions": [
+      {
+        "name": "_fsync_dir",
+        "line": 21
+      },
+      {
+        "name": "atomic_write_bytes_fsync",
+        "line": 35
+      },
+      {
+        "name": "strip_embedded_image_data",
+        "line": 59
+      },
+      {
+        "name": "compute_sha256",
+        "line": 67
+      },
+      {
+        "name": "ram_root_dir",
+        "line": 78
+      },
+      {
+        "name": "available_ram_bytes",
+        "line": 86
+      },
+      {
+        "name": "compute_ram_batch_limit",
+        "line": 113
+      },
+      {
+        "name": "__init__",
+        "line": 142
+      },
+      {
+        "name": "_connect",
+        "line": 147
+      },
+      {
+        "name": "_init_tables",
+        "line": 153
+      },
+      {
+        "name": "archive_dir",
+        "line": 183
+      },
+      {
+        "name": "cleanup_incomplete_writes",
+        "line": 187
+      },
+      {
+        "name": "save_draft",
+        "line": 199
+      },
+      {
+        "name": "commit_passed_pair",
+        "line": 242
+      },
+      {
+        "name": "mark_submitted",
+        "line": 306
+      },
+      {
+        "name": "get_passed_pairs",
+        "line": 327
+      },
+      {
+        "name": "get_drafts",
+        "line": 335
+      },
+      {
+        "name": "__init__",
+        "line": 347
+      },
+      {
+        "name": "start",
+        "line": 368
+      },
+      {
+        "name": "trigger",
+        "line": 380
+      },
+      {
+        "name": "stop",
+        "line": 383
+      },
+      {
+        "name": "_run_loop",
+        "line": 392
+      },
+      {
+        "name": "_step_once",
+        "line": 398
+      }
+    ]
+  },
+  {
+    "file": "annotator_agent/xany_checkpoint.py",
+    "bytes": 22444,
+    "functions": [
+      {
+        "name": "mark_saved_annotation_passed",
+        "line": 14
+      },
+      {
+        "name": "installed_editor_runner",
+        "line": 52
+      },
+      {
+        "name": "install_shape_flag_compatibility",
+        "line": 81
+      },
+      {
+        "name": "install_rectangle_compatibility",
+        "line": 109
+      },
+      {
+        "name": "install_automatic_review",
+        "line": 147
+      },
+      {
+        "name": "assigned_review_items",
+        "line": 443
+      },
+      {
+        "name": "main",
+        "line": 462
+      },
+      {
+        "name": "load",
+        "line": 86
+      },
+      {
+        "name": "serialize",
+        "line": 98
+      },
+      {
+        "name": "load",
+        "line": 114
+      },
+      {
+        "name": "_set_item_green_dot",
+        "line": 168
+      },
+      {
+        "name": "_commit_and_mark_passed",
+        "line": 178
+      },
+      {
+        "name": "bind",
+        "line": 207
+      },
+      {
+        "name": "_pass_current_image",
+        "line": 233
+      },
+      {
+        "name": "save_file",
+        "line": 285
+      },
+      {
+        "name": "import_folder",
+        "line": 322
+      },
+      {
+        "name": "_force_sync_canvas_to_sidecar",
+        "line": 337
+      },
+      {
+        "name": "load",
+        "line": 375
+      },
+      {
+        "name": "open_next_image",
+        "line": 419
+      },
+      {
+        "name": "load",
+        "line": 138
+      },
+      {
+        "name": "__getattr__",
+        "line": 141
+      },
+      {
+        "name": "lf_save",
+        "line": 254
+      }
+    ]
+  },
+  {
+    "file": "config.env",
+    "bytes": 2452
+  },
+  {
+    "file": "desktop_app.py",
+    "bytes": 177980,
+    "functions": [
+      {
+        "name": "_load_env_file",
+        "line": 64
+      },
+      {
+        "name": "normalize_remote_path",
+        "line": 117
+      },
+      {
+        "name": "read_config_file",
+        "line": 145
+      },
+      {
+        "name": "is_local_path",
+        "line": 164
+      },
+      {
+        "name": "validate_config",
+        "line": 188
+      },
+      {
+        "name": "save_config",
+        "line": 237
+      },
+      {
+        "name": "_resolve_xanylabeling_targets",
+        "line": 275
+      },
+      {
+        "name": "build_xanylabeling_command",
+        "line": 315
+      },
+      {
+        "name": "manager_runner",
+        "line": 329
+      },
+      {
+        "name": "run_script",
+        "line": 340
+      },
+      {
+        "name": "parse_status",
+        "line": 351
+      },
+      {
+        "name": "query_status",
+        "line": 373
+      },
+      {
+        "name": "health_check",
+        "line": 381
+      },
+      {
+        "name": "build_xanylabeling_launch_script",
+        "line": 386
+      },
+      {
+        "name": "main",
+        "line": 4065
+      },
+      {
+        "name": "__init__",
+        "line": 395
+      },
+      {
+        "name": "safe_after",
+        "line": 487
+      },
+      {
+        "name": "_init_colors",
+        "line": 495
+      },
+      {
+        "name": "_configure_style",
+        "line": 529
+      },
+      {
+        "name": "_get_default_server_url",
+        "line": 637
+      },
+      {
+        "name": "_get_dashboard_url",
+        "line": 648
+      },
+      {
+        "name": "_init_agent",
+        "line": 660
+      },
+      {
+        "name": "_load_saved_credentials",
+        "line": 676
+      },
+      {
+        "name": "_save_credentials",
+        "line": 693
+      },
+      {
+        "name": "_init_state_vars",
+        "line": 707
+      },
+      {
+        "name": "_make_ui",
+        "line": 785
+      },
+      {
+        "name": "_build_sidebar",
+        "line": 867
+      },
+      {
+        "name": "_build_top_bar",
+        "line": 1028
+      },
+      {
+        "name": "_on_nav_hover",
+        "line": 1192
+      },
+      {
+        "name": "switch_view",
+        "line": 1203
+      },
+      {
+        "name": "_create_card",
+        "line": 1299
+      },
+      {
+        "name": "_build_screen_login",
+        "line": 1353
+      },
+      {
+        "name": "_toggle_login_pass_visibility",
+        "line": 1595
+      },
+      {
+        "name": "_build_screen_overview",
+        "line": 1606
+      },
+      {
+        "name": "_build_screen_projects",
+        "line": 1962
+      },
+      {
+        "name": "_open_selected_project_in_workflow",
+        "line": 2060
+      },
+      {
+        "name": "_on_project_selected",
+        "line": 2076
+      },
+      {
+        "name": "_filter_projects_tree",
+        "line": 2090
+      },
+      {
+        "name": "_on_assignment_combobox_change",
+        "line": 2118
+      },
+      {
+        "name": "refresh_assignments",
+        "line": 2148
+      },
+      {
+        "name": "_build_screen_logs",
+        "line": 2254
+      },
+      {
+        "name": "central_log",
+        "line": 2314
+      },
+      {
+        "name": "clear_logs",
+        "line": 2342
+      },
+      {
+        "name": "copy_logs",
+        "line": 2346
+      },
+      {
+        "name": "_build_screen_settings",
+        "line": 2356
+      },
+      {
+        "name": "_toggle_settings_subview",
+        "line": 2411
+      },
+      {
+        "name": "_build_settings_central",
+        "line": 2417
+      },
+      {
+        "name": "toggle_password_visibility",
+        "line": 2497
+      },
+      {
+        "name": "_build_settings_legacy",
+        "line": 2506
+      },
+      {
+        "name": "initial_check",
+        "line": 2590
+      },
+      {
+        "name": "_load_cached_workspaces",
+        "line": 2610
+      },
+      {
+        "name": "central_login",
+        "line": 2639
+      },
+      {
+        "name": "central_logout",
+        "line": 2700
+      },
+      {
+        "name": "central_refresh_status",
+        "line": 2719
+      },
+      {
+        "name": "_on_app_close",
+        "line": 2831
+      },
+      {
+        "name": "_trigger_nas_refresh",
+        "line": 2847
+      },
+      {
+        "name": "_on_nas_status_update",
+        "line": 2853
+      },
+      {
+        "name": "_apply_nas_status_ui",
+        "line": 2856
+      },
+      {
+        "name": "check_nas_connection",
+        "line": 2905
+      },
+      {
+        "name": "_update_workflow_state",
+        "line": 2912
+      },
+      {
+        "name": "_refresh_workstation_metrics",
+        "line": 3148
+      },
+      {
+        "name": "_start_workspace_watcher",
+        "line": 3180
+      },
+      {
+        "name": "_schedule_workspace_tick",
+        "line": 3186
+      },
+      {
+        "name": "_refresh_activity_view",
+        "line": 3189
+      },
+      {
+        "name": "_show_sign_in_required",
+        "line": 3195
+      },
+      {
+        "name": "_fast_count_workspace",
+        "line": 3204
+      },
+      {
+        "name": "_workspace_watcher_tick",
+        "line": 3226
+      },
+      {
+        "name": "_maybe_trigger_prefetch",
+        "line": 3245
+      },
+      {
+        "name": "_on_global_return_key",
+        "line": 3271
+      },
+      {
+        "name": "central_fetch",
+        "line": 3280
+      },
+      {
+        "name": "central_launch_xany",
+        "line": 3347
+      },
+      {
+        "name": "_on_xanylabeling_closed",
+        "line": 3374
+      },
+      {
+        "name": "_daily_review_text",
+        "line": 3381
+      },
+      {
+        "name": "central_review_handoff",
+        "line": 3395
+      },
+      {
+        "name": "central_sync",
+        "line": 3490
+      },
+      {
+        "name": "_show_submit_confirmation_dialog",
+        "line": 3545
+      },
+      {
+        "name": "_execute_sync",
+        "line": 3764
+      },
+      {
+        "name": "central_reset_local_cache",
+        "line": 3865
+      },
+      {
+        "name": "central_clean",
+        "line": 3891
+      },
+      {
+        "name": "download_images",
+        "line": 3914
+      },
+      {
+        "name": "upload_images",
+        "line": 3917
+      },
+      {
+        "name": "start_annotation",
+        "line": 3920
+      },
+      {
+        "name": "finish_batch",
+        "line": 3923
+      },
+      {
+        "name": "complete_project",
+        "line": 3926
+      },
+      {
+        "name": "log",
+        "line": 3929
+      },
+      {
+        "name": "load_config_values",
+        "line": 3936
+      },
+      {
+        "name": "save_configuration",
+        "line": 3964
+      },
+      {
+        "name": "open_config_file",
+        "line": 3983
+      },
+      {
+        "name": "refresh_all",
+        "line": 3993
+      },
+      {
+        "name": "run",
+        "line": 2152
+      },
+      {
+        "name": "run",
+        "line": 2661
+      },
+      {
+        "name": "run",
+        "line": 2731
+      },
+      {
+        "name": "run",
+        "line": 3258
+      },
+      {
+        "name": "on_progress",
+        "line": 3309
+      },
+      {
+        "name": "run",
+        "line": 3317
+      },
+      {
+        "name": "finish",
+        "line": 3408
+      },
+      {
+        "name": "failed",
+        "line": 3412
+      },
+      {
+        "name": "inspect",
+        "line": 3418
+      },
+      {
+        "name": "confirm",
+        "line": 3429
+      },
+      {
+        "name": "submit",
+        "line": 3457
+      },
+      {
+        "name": "show_result",
+        "line": 3473
+      },
+      {
+        "name": "on_confirm",
+        "line": 3714
+      },
+      {
+        "name": "run",
+        "line": 3781
+      },
+      {
+        "name": "run_legacy",
+        "line": 4000
+      },
+      {
+        "name": "set_login_focus",
+        "line": 1215
+      },
+      {
+        "name": "update_prog",
+        "line": 3311
+      },
+      {
+        "name": "wait_for_exit",
+        "line": 3360
+      },
+      {
+        "name": "update",
+        "line": 2218
+      },
+      {
+        "name": "on_success",
+        "line": 2671
+      },
+      {
+        "name": "enable_btn",
+        "line": 2691
+      },
+      {
+        "name": "update_ui",
+        "line": 2786
+      },
+      {
+        "name": "on_done",
+        "line": 3323
+      },
+      {
+        "name": "update_legacy_ui",
+        "line": 4034
+      }
+    ]
+  },
+  {
+    "file": "docs/annotation-activity.md",
+    "bytes": 10632
+  },
+  {
+    "file": "qa/build_workbook.py",
+    "bytes": 33105,
+    "functions": [
+      {
+        "name": "evidence",
+        "line": 98
+      }
+    ]
+  },
+  {
+    "file": "qa/production_readiness.md",
+    "bytes": 28957
+  },
+  {
+    "file": "requirements_agent.txt",
+    "bytes": 90
+  },
+  {
+    "file": "requirements_qa.txt",
+    "bytes": 57
+  },
+  {
+    "file": "run_agent.ps1",
+    "bytes": 1343
+  },
+  {
+    "file": "run_agent.sh",
+    "bytes": 1062
+  },
+  {
+    "file": "run_gui.bat",
+    "bytes": 2290
+  },
+  {
+    "file": "run_gui.sh",
+    "bytes": 2000
+  },
+  {
+    "file": "setup_desktop.bat",
+    "bytes": 584
+  },
+  {
+    "file": "setup_desktop.sh",
+    "bytes": 592
+  },
+  {
+    "file": "setup_desktop_icon.py",
+    "bytes": 7142,
+    "functions": [
+      {
+        "name": "get_local_app_dir",
+        "line": 15
+      },
+      {
+        "name": "save_registered_app_path",
+        "line": 19
+      },
+      {
+        "name": "install_linux",
+        "line": 34
+      },
+      {
+        "name": "install_windows",
+        "line": 103
+      },
+      {
+        "name": "_install_windows_vbs",
+        "line": 155
+      },
+      {
+        "name": "main",
+        "line": 179
+      }
+    ]
+  },
+  {
+    "file": "tests/test_annotation_activity.py",
+    "bytes": 28345,
+    "functions": [
+      {
+        "name": "wait_for",
+        "line": 30
+      },
+      {
+        "name": "setUpClass",
+        "line": 44
+      },
+      {
+        "name": "stop_server",
+        "line": 108
+      },
+      {
+        "name": "setUp",
+        "line": 112
+      },
+      {
+        "name": "close_agent",
+        "line": 127
+      },
+      {
+        "name": "sidecar",
+        "line": 135
+      },
+      {
+        "name": "row",
+        "line": 138
+      },
+      {
+        "name": "received",
+        "line": 141
+      },
+      {
+        "name": "write_label",
+        "line": 145
+      },
+      {
+        "name": "test_mounted_nas_fills_missing_labels_without_overwriting_local_edits",
+        "line": 152
+      },
+      {
+        "name": "test_changes_invalid_atomic_replacement_assignment_switch_and_deletion",
+        "line": 179
+      },
+      {
+        "name": "test_offline_restart_large_batches_durable_receipt_and_idempotency",
+        "line": 206
+      },
+      {
+        "name": "test_legacy_workspace_adoption_polling_and_reconnect",
+        "line": 242
+      },
+      {
+        "name": "test_checked_handoff_repairs_boolean_task_type_without_changing_original",
+        "line": 274
+      },
+      {
+        "name": "test_incomplete_bulk_receipt_keeps_unacknowledged_annotations",
+        "line": 302
+      },
+      {
+        "name": "test_checked_handoff_preserves_checked_and_unchecked_files_when_server_is_offline",
+        "line": 313
+      },
+      {
+        "name": "test_shift_handoff_of_1500_checked_images_and_resume_of_3000",
+        "line": 328
+      },
+      {
+        "name": "test_original_80_and_one_returned_image_have_separate_workspaces",
+        "line": 415
+      },
+      {
+        "name": "test_submission_rejection_rework_and_server_only_validation",
+        "line": 482
+      },
+      {
+        "name": "offline",
+        "line": 209
+      },
+      {
+        "name": "switchable_network",
+        "line": 258
+      },
+      {
+        "name": "validate_task_types",
+        "line": 287
+      }
+    ]
+  },
+  {
+    "file": "tests/test_api_client_qa.py",
+    "bytes": 1922,
+    "functions": [
+      {
+        "name": "make_client",
+        "line": 11
+      },
+      {
+        "name": "test_valid_login_stores_returned_token",
+        "line": 18
+      },
+      {
+        "name": "test_invalid_login_does_not_replace_existing_token",
+        "line": 29
+      },
+      {
+        "name": "test_dataset_http_failure_returns_empty_list",
+        "line": 36
+      },
+      {
+        "name": "test_nas_http_failure_returns_disconnected",
+        "line": 40
+      },
+      {
+        "name": "respond",
+        "line": 19
+      }
+    ]
+  },
+  {
+    "file": "tests/test_api_contract_matrix.py",
+    "bytes": 3295,
+    "functions": [
+      {
+        "name": "test_contract",
+        "line": 15
+      },
+      {
+        "name": "respond",
+        "line": 18
+      }
+    ]
+  },
+  {
+    "file": "tests/test_archive_qa.py",
+    "bytes": 1737,
+    "functions": [
+      {
+        "name": "setUp",
+        "line": 12
+      },
+      {
+        "name": "test_draft_survives_store_reopen_without_embedded_image_data",
+        "line": 19
+      },
+      {
+        "name": "test_passed_pair_has_matching_image_checksum_and_removes_draft",
+        "line": 28
+      }
+    ]
+  },
+  {
+    "file": "tests/test_local_cache_qa.py",
+    "bytes": 2024,
+    "functions": [
+      {
+        "name": "manifest",
+        "line": 9
+      },
+      {
+        "name": "setUp",
+        "line": 21
+      },
+      {
+        "name": "test_manifest_and_state_survive_reopen",
+        "line": 27
+      },
+      {
+        "name": "test_clear_one_assignment_keeps_another",
+        "line": 40
+      }
+    ]
+  },
+  {
+    "file": "tests/test_review_checkpoint.py",
+    "bytes": 8106,
+    "functions": [
+      {
+        "name": "test_editor_expands_only_two_point_rectangles_when_reading",
+        "line": 15
+      },
+      {
+        "name": "test_relabel_auto_annotations_preserves_per_shape_metadata",
+        "line": 32
+      },
+      {
+        "name": "test_automatic_review_only_changes_a_matching_saved_annotation",
+        "line": 66
+      },
+      {
+        "name": "test_assignment_launch_and_legacy_cache_without_preexisting_labels",
+        "line": 83
+      },
+      {
+        "name": "test_manifest_with_null_project_id_uses_assignment_dataset",
+        "line": 127
+      },
+      {
+        "name": "load_from_dict",
+        "line": 34
+      },
+      {
+        "name": "to_dict",
+        "line": 41
+      }
+    ]
+  },
+  {
+    "file": "tests/test_security_qa.py",
+    "bytes": 1074,
+    "functions": [
+      {
+        "name": "test_saved_credentials_do_not_contain_plaintext_password",
+        "line": 13
+      },
+      {
+        "name": "test_configured_server_uses_https",
+        "line": 22
+      }
+    ]
+  },
+  {
+    "file": "tests/test_session_authentication.py",
+    "bytes": 3200,
+    "functions": [
+      {
+        "name": "make_client",
+        "line": 9
+      },
+      {
+        "name": "test_manifest_401_pauses_sync_until_sign_in",
+        "line": 16
+      },
+      {
+        "name": "test_only_401_pauses_current_session",
+        "line": 55
+      },
+      {
+        "name": "respond",
+        "line": 19
+      }
+    ]
+  }
+]

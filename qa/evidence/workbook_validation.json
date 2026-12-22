@@ -1,0 +1,16 @@
+{
+  "workbook": "Complete_Project_End_to_End_Test_Cases.xlsx",
+  "sheets": [
+    "Complete Test Inventory"
+  ],
+  "cases": 208,
+  "passed": 138,
+  "failed": 4,
+  "unique_ids": true,
+  "unique_module_scenarios": true,
+  "required_fields_populated": true,
+  "filters": "A1:V209",
+  "freeze_panes": "A2",
+  "dropdowns": 2,
+  "zip_integrity": "checked by openpyxl load; not opened in Microsoft Excel"
+}

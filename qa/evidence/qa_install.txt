@@ -1,0 +1,21 @@
+Requirement already satisfied: httpx>=0.27.0 in /home/easemyai/miniconda3/lib/python3.14/site-packages (from -r /home/easemyai/local-app/requirements_agent.txt (line 2)) (0.27.2)
+Requirement already satisfied: watchdog>=4.0 in /home/easemyai/miniconda3/lib/python3.14/site-packages (from -r /home/easemyai/local-app/requirements_agent.txt (line 3)) (6.0.0)
+Requirement already satisfied: pytest<10,>=8 in /home/easemyai/miniconda3/lib/python3.14/site-packages (from -r requirements_qa.txt (line 2)) (8.3.3)
+Collecting openpyxl<4,>=3.1 (from -r requirements_qa.txt (line 3))
+  Using cached openpyxl-3.1.5-py2.py3-none-any.whl.metadata (2.5 kB)
+Requirement already satisfied: iniconfig in /home/easemyai/miniconda3/lib/python3.14/site-packages (from pytest<10,>=8->-r requirements_qa.txt (line 2)) (2.3.1)
+Requirement already satisfied: packaging in /home/easemyai/miniconda3/lib/python3.14/site-packages (from pytest<10,>=8->-r requirements_qa.txt (line 2)) (26.3)
+Requirement already satisfied: pluggy<2,>=1.5 in /home/easemyai/miniconda3/lib/python3.14/site-packages (from pytest<10,>=8->-r requirements_qa.txt (line 2)) (1.6.0)
+Collecting et-xmlfile (from openpyxl<4,>=3.1->-r requirements_qa.txt (line 3))
+  Using cached et_xmlfile-2.0.0-py3-none-any.whl.metadata (2.7 kB)
+Requirement already satisfied: anyio in /home/easemyai/miniconda3/lib/python3.14/site-packages (from httpx>=0.27.0->-r /home/easemyai/local-app/requirements_agent.txt (line 2)) (4.12.1)
+Requirement already satisfied: certifi in /home/easemyai/miniconda3/lib/python3.14/site-packages (from httpx>=0.27.0->-r /home/easemyai/local-app/requirements_agent.txt (line 2)) (2026.7.22)
+Requirement already satisfied: httpcore==1.* in /home/easemyai/miniconda3/lib/python3.14/site-packages (from httpx>=0.27.0->-r /home/easemyai/local-app/requirements_agent.txt (line 2)) (1.0.9)
+Requirement already satisfied: idna in /home/easemyai/miniconda3/lib/python3.14/site-packages (from httpx>=0.27.0->-r /home/easemyai/local-app/requirements_agent.txt (line 2)) (3.18)
+Requirement already satisfied: sniffio in /home/easemyai/miniconda3/lib/python3.14/site-packages (from httpx>=0.27.0->-r /home/easemyai/local-app/requirements_agent.txt (line 2)) (1.3.1)
+Requirement already satisfied: h11>=0.16 in /home/easemyai/miniconda3/lib/python3.14/site-packages (from httpcore==1.*->httpx>=0.27.0->-r /home/easemyai/local-app/requirements_agent.txt (line 2)) (0.16.0)
+Using cached openpyxl-3.1.5-py2.py3-none-any.whl (250 kB)
+Using cached et_xmlfile-2.0.0-py3-none-any.whl (18 kB)
+Installing collected packages: et-xmlfile, openpyxl
+
+Successfully installed et-xmlfile-2.0.0 openpyxl-3.1.5

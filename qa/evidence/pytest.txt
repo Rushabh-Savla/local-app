@@ -1,0 +1,96 @@
+ssssssssss.............................................................. [ 47%]
+........................................................................ [ 94%]
+.FF..FF..                                                                [100%]
+=================================== FAILURES ===================================
+_ CheckpointTest.test_automatic_review_only_changes_a_matching_saved_annotation _
+
+self = <test_review_checkpoint.CheckpointTest testMethod=test_automatic_review_only_changes_a_matching_saved_annotation>
+
+    def test_automatic_review_only_changes_a_matching_saved_annotation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "frame.jpg"
+            sidecar = image.with_suffix(".json")
+            original = {"imagePath": image.name, "shapes": [], "metadata": {"keep": True}, "checked": False}
+            self.assertFalse(mark_saved_annotation_passed(image, sidecar))
+            for invalid in ({}, {**original, "imagePath": "other.jpg"}, {**original, "checked": "failed"}):
+                before = json.dumps(invalid).encode()
+                sidecar.write_bytes(before)
+>               self.assertFalse(mark_saved_annotation_passed(image, sidecar))
+E               AssertionError: True is not false
+
+tests/test_review_checkpoint.py:75: AssertionError
+__ CheckpointTest.test_editor_expands_only_two_point_rectangles_when_reading ___
+
+self = <test_review_checkpoint.CheckpointTest testMethod=test_editor_expands_only_two_point_rectangles_when_reading>
+
+    def test_editor_expands_only_two_point_rectangles_when_reading(self):
+        four_corners = [[2, 3], [7, 3], [7, 11], [2, 11]]
+        convert = Mock(return_value=four_corners)
+        module = SimpleNamespace(json=json, utils=SimpleNamespace(rectangle_from_diagonal=convert))
+        install_rectangle_compatibility(module)
+    
+        legacy = {"shape_type": "rectangle", "points": [[2, 3], [7, 11]], "label": "dog", "flags": {"keep": True}}
+        modern = {**legacy, "points": four_corners}
+        line = {**legacy, "shape_type": "line"}
+        original = {"checked": True, "shapes": [legacy, modern, line]}
+        source = StringIO(json.dumps(original))
+    
+>       self.assertEqual({"checked": True, "shapes": [modern, modern, line]}, module.json.load(source))
+
+tests/test_review_checkpoint.py:27: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+annotator_agent/xany_checkpoint.py:139: in load
+    return load(file)
+annotator_agent/xany_checkpoint.py:121: in load
+    data.setdefault("imagePath", Path(getattr(file, "name", "")).with_suffix(".jpg").name)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('.'), suffix = '.jpg'
+
+    def with_suffix(self, suffix):
+        """Return a new path with the file suffix changed.  If the path
+        has no suffix, add given suffix.  If the given suffix is an empty
+        string, remove the suffix from the path.
+        """
+        stem = self.stem
+        if not stem:
+            # If the stem is empty, we can't make the suffix non-empty.
+>           raise ValueError(f"{self!r} has an empty name")
+E           ValueError: PosixPath('.') has an empty name
+
+../miniconda3/lib/python3.14/pathlib/__init__.py:436: ValueError
+______________ SecurityQATests.test_configured_server_uses_https _______________
+
+self = <test_security_qa.SecurityQATests testMethod=test_configured_server_uses_https>
+
+    def test_configured_server_uses_https(self):
+        config = _load_env_file()
+        url = config.get("SERVER_URL", "")
+>       self.assertEqual(urlparse(url).scheme, "https")
+E       AssertionError: 'http' != 'https'
+E       - http
+E       + https
+E       ?     +
+
+tests/test_security_qa.py:25: AssertionError
+___ SecurityQATests.test_saved_credentials_do_not_contain_plaintext_password ___
+
+self = <test_security_qa.SecurityQATests testMethod=test_saved_credentials_do_not_contain_plaintext_password>
+
+    def test_saved_credentials_do_not_contain_plaintext_password(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "credentials.json"
+            fake_app = SimpleNamespace(credentials_file=target)
+            AnnotationDesktopApp._save_credentials(fake_app, "annotator", "fixture-password")
+            data = json.loads(target.read_text(encoding="utf-8"))
+>           self.assertNotEqual(data.get("password"), "fixture-password")
+E           AssertionError: 'fixture-password' == 'fixture-password'
+
+tests/test_security_qa.py:19: AssertionError
+----- generated xml file: /home/easemyai/local-app/qa/evidence/pytest.xml ------
+=========================== short test summary info ============================
+FAILED tests/test_review_checkpoint.py::CheckpointTest::test_automatic_review_only_changes_a_matching_saved_annotation
+FAILED tests/test_review_checkpoint.py::CheckpointTest::test_editor_expands_only_two_point_rectangles_when_reading
+FAILED tests/test_security_qa.py::SecurityQATests::test_configured_server_uses_https
+FAILED tests/test_security_qa.py::SecurityQATests::test_saved_credentials_do_not_contain_plaintext_password
+4 failed, 139 passed, 10 skipped in 4.94s

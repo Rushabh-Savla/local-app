@@ -1,0 +1,162 @@
+[
+  {
+    "name": "login",
+    "method": "POST",
+    "path": "/auth/login",
+    "args": [
+      "annotator",
+      "fixture-password"
+    ],
+    "response": {
+      "access_token": "fixture-token"
+    }
+  },
+  {
+    "name": "get_my_assignments",
+    "method": "GET",
+    "path": "/assignments",
+    "args": [],
+    "response": []
+  },
+  {
+    "name": "get_datasets",
+    "method": "GET",
+    "path": "/datasets",
+    "args": [],
+    "response": []
+  },
+  {
+    "name": "get_nas_status",
+    "method": "GET",
+    "path": "/nas/status",
+    "args": [],
+    "response": {
+      "connected": true
+    }
+  },
+  {
+    "name": "get_assignment_manifest",
+    "method": "GET",
+    "path": "/assignments/52/manifest",
+    "args": [
+      52
+    ],
+    "response": {
+      "assignment_id": 52
+    }
+  },
+  {
+    "name": "download_image",
+    "method": "GET",
+    "path": "/assignments/52/images/123",
+    "args": [
+      52,
+      123
+    ],
+    "response": null
+  },
+  {
+    "name": "download_assignment_bundle",
+    "method": "GET",
+    "path": "/assignments/52/bundle",
+    "args": [
+      52
+    ],
+    "response": null
+  },
+  {
+    "name": "submit_annotation",
+    "method": "POST",
+    "path": "/submissions",
+    "args": [
+      52,
+      123,
+      1,
+      "fixture-key",
+      "fixture-hash",
+      {
+        "shapes": []
+      }
+    ],
+    "response": {
+      "validation_state": "VALID"
+    }
+  },
+  {
+    "name": "submit_annotations_bulk",
+    "method": "POST",
+    "path": "/submissions/bulk",
+    "args": [
+      52,
+      1,
+      []
+    ],
+    "response": {
+      "submitted_count": 0
+    }
+  },
+  {
+    "name": "declare_background",
+    "method": "POST",
+    "path": "/submissions/background",
+    "args": [
+      52,
+      123
+    ],
+    "response": {
+      "accepted": true
+    }
+  },
+  {
+    "name": "declare_bulk_background",
+    "method": "POST",
+    "path": "/submissions/background/bulk",
+    "args": [
+      52,
+      [
+        123
+      ]
+    ],
+    "response": {
+      "accepted": true
+    }
+  },
+  {
+    "name": "send_heartbeat",
+    "method": "POST",
+    "path": "/heartbeat",
+    "args": [
+      "fixture-device",
+      52,
+      {
+        "done": 1
+      }
+    ],
+    "response": {
+      "accepted": true
+    }
+  },
+  {
+    "name": "submit_completion",
+    "method": "POST",
+    "path": "/assignments/52/submit-completion",
+    "args": [
+      52
+    ],
+    "response": {
+      "accepted": true
+    }
+  },
+  {
+    "name": "sync_annotation_activity",
+    "method": "POST",
+    "path": "/annotation-activity/sync",
+    "args": [
+      []
+    ],
+    "response": {
+      "acknowledged_event_ids": [],
+      "received_at": "fixture"
+    }
+  }
+]
