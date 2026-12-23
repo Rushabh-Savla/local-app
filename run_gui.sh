@@ -42,7 +42,10 @@ fi
 if [ -f "$SCRIPT_DIR/requirements_agent.txt" ]; then
     if ! "$PYTHON_BIN" -c "import httpx, watchdog" 2>/dev/null; then
         echo "Installing missing client dependencies..."
-        "$PYTHON_BIN" -m pip install -r "$SCRIPT_DIR/requirements_agent.txt" --quiet || true
+        if ! "$PYTHON_BIN" -m pip install -r "$SCRIPT_DIR/requirements_agent.txt"; then
+            echo "Dependency installation failed. Recreate .venv on this device; see README.md."
+            exit 1
+        fi
     fi
 fi
 

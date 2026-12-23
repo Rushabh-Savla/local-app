@@ -27,41 +27,13 @@ from annotator_agent.storage import (
     ram_root_dir,
 )
 from annotator_agent.xany_checkpoint import installed_editor_runner
+from annotator_agent.workstation import load_environment, find_editor, editor_environment
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("annotator_agent")
 
 
-def _load_env_if_present() -> None:
-    candidates = [
-        Path(__file__).resolve().parent.parent / ".env",
-        Path.cwd() / ".env",
-    ]
-    for c in candidates:
-        if c.is_file():
-            try:
-                with open(c, "r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#") or "=" not in line:
-                            continue
-                        k, v = line.split("=", 1)
-                        k = k.strip()
-                        v = v.strip().strip("'\"")
-                        if " #" in v:
-                            v = v.split(" #", 1)[0].strip()
-                        elif "\t#" in v:
-                            v = v.split("\t#", 1)[0].strip()
-                        v = os.path.expandvars(os.path.expanduser(v)).strip()
-                        if k:
-                            os.environ[k] = v
-                break
-            except Exception:
-                pass
-
-
-_load_env_if_present()
-
+load_environment()
 
 def _is_rework_item(item: Dict[str, Any]) -> bool:
     """Return True if a manifest item was rejected or returned for rework by an admin."""
@@ -543,38 +515,8 @@ class AnnotatorAgent:
         return imported
 
     def find_xanylabeling(self) -> Optional[str]:
-        """Locate the XAnyLabeling binary across known locations and virtual environments."""
-        exe = shutil.which(self.xanylabeling_bin)
-        if exe:
-            return exe
-
-        candidates = [
-            Path.home() / "xanylabeling-venv-new" / "bin" / "xanylabeling",
-            Path("/home/easemyai/xanylabeling-venv-new/bin/xanylabeling"),
-            Path.home() / ".local" / "bin" / "xanylabeling",
-            Path.home() / "miniconda3" / "bin" / "xanylabeling",
-            Path.home() / "anaconda3" / "bin" / "xanylabeling",
-            Path("/usr/local/bin/xanylabeling"),
-            Path("/usr/bin/xanylabeling"),
-        ]
-        for c in candidates:
-            if c.is_file() and os.access(c, os.X_OK):
-                return str(c)
-
-        try:
-            res = subprocess.run(
-                ["bash", "-lc", "source ~/xanylabeling-venv-new/bin/activate 2>/dev/null && which xanylabeling"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-            )
-            out = res.stdout.strip()
-            if res.returncode == 0 and out and os.path.isfile(out):
-                return out
-        except Exception:
-            pass
-
-        return None
+        """Resolve the editor configured for this workstation."""
+        return find_editor(self.xanylabeling_bin)
 
     def _restore_rework(self, workspace, scope, assignment_id, items, imported_sidecars):
         imported = set(imported_sidecars)
@@ -751,43 +693,32 @@ class AnnotatorAgent:
         output_args = [] if assignment_id is not None else ["--output", str(output_dir)]
         exe = self.find_xanylabeling()
 
-        env = os.environ.copy()
-        env["QT_OPENGL"] = "software"
-        if "DISPLAY" not in env:
-            env["DISPLAY"] = ":1"
-        venv_bin = str(Path.home() / "xanylabeling-venv-new" / "bin")
-        env["PATH"] = f"{venv_bin}:{env.get('PATH', '')}"
+        if not exe:
+            logger.error("X-AnyLabeling not found. Set XANYLABELING in .env and run python -m annotator_agent.doctor.")
+            return None
+        env = editor_environment(exe)
 
-        if exe:
-            editor_args = ["--filename", str(filename_target), *output_args, "--qt-platform", "xcb"]
-            cmd = [exe, *editor_args]
-            if assignment_id is not None and scope:
-                interpreter = installed_editor_runner(exe)
-                if interpreter:
-                    arch_dir = self.ssd_archive.archive_dir(scope, assignment_id, rework=rework)
-                    cmd = [
-                        *interpreter, "-E", str(Path(__file__).with_name("xany_checkpoint.py").resolve()),
-                        "--workspace", str(workspace), "--database", str(self.cache.db_path),
-                        "--archive", str(arch_dir),
-                        "--scope", scope, "--assignment", str(assignment_id),
-                        *(["--rework"] if rework else []),
-                        "--editor", exe, "--", *editor_args,
-                    ]
-                else:
-                    logger.info("Automatic review requires the Python installation of X-AnyLabeling.")
+        editor_args = ["--filename", str(filename_target), *output_args]
+        if env.get("XANYLABELING_QT_PLATFORM", "").strip():
+            editor_args += ["--qt-platform", env["XANYLABELING_QT_PLATFORM"].strip()]
+        cmd = [exe, *editor_args]
+        if assignment_id is not None and scope:
+            interpreter = installed_editor_runner(exe)
+            if interpreter:
+                arch_dir = self.ssd_archive.archive_dir(scope, assignment_id, rework=rework)
+                cmd = [
+                    *interpreter, "-E", str(Path(__file__).with_name("xany_checkpoint.py").resolve()),
+                    "--workspace", str(workspace), "--database", str(self.cache.db_path),
+                    "--archive", str(arch_dir),
+                    "--scope", scope, "--assignment", str(assignment_id),
+                    *(["--rework"] if rework else []),
+                    "--editor", exe, "--", *editor_args,
+                ]
+            else:
+                logger.info("Automatic review requires the Python installation of X-AnyLabeling.")
 
-            logger.info(f"Launching XAnyLabeling directly: {' '.join(cmd)}")
-            proc = subprocess.Popen(cmd, cwd=str(output_dir), env=env)
-        else:
-            output_option = f"--output '{output_dir}' " if output_args else ""
-            cmd = [
-                "bash", "-lc",
-                f"source ~/xanylabeling-venv-new/bin/activate 2>/dev/null; "
-                f"cd '{output_dir}' && "
-                f"QT_OPENGL=software xanylabeling --filename '{filename_target}' {output_option}--qt-platform xcb"
-            ]
-            logger.info(f"Launching XAnyLabeling via login shell: {' '.join(cmd)}")
-            proc = subprocess.Popen(cmd, cwd=str(output_dir), env=env)
+        logger.info(f"Launching XAnyLabeling directly: {' '.join(cmd)}")
+        proc = subprocess.Popen(cmd, cwd=str(output_dir), env=env)
 
         pid_file = self.state_dir / "app.pid"
         try:

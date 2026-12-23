@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from io import StringIO
@@ -123,6 +124,9 @@ class CheckpointTest(unittest.TestCase):
             command = launch.call_args.args[0]
             self.assertTrue(any(argument.endswith("xany_checkpoint.py") for argument in command))
             self.assertEqual("52", command[command.index("--assignment") + 1])
+            # Let Qt choose the native display backend; do not force Linux xcb.
+            self.assertNotIn("--qt-platform", command)
+            self.assertTrue(launch.call_args.kwargs["env"]["PATH"].startswith(str(launcher.parent) + os.pathsep))
 
     def test_manifest_with_null_project_id_uses_assignment_dataset(self):
         import base64

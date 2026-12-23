@@ -62,57 +62,13 @@ ENV_CONFIG: Dict[str, str] = {}
 
 
 def _load_env_file() -> Dict[str, str]:
-    """Strictly load and parse key-value pairs from .env file into ENV_CONFIG and os.environ.
-    
-    Values in .env strictly override any ambient environment variables so that local
-    configuration is always respected without falling back to arbitrary hardcoded defaults.
-    """
-    global ENV_CONFIG
-    candidates = [
-        PROJECT_ROOT / ".env",
-        Path.cwd() / ".env",
-    ]
-    env_file = None
-    for c in candidates:
-        if c.is_file():
-            env_file = c
-            break
+    from annotator_agent.workstation import load_environment
 
-    if not env_file:
-        return ENV_CONFIG
-
-    try:
-        with open(env_file, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip()
-                # Remove enclosing quotes
-                if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
-                    v = v[1:-1]
-                else:
-                    # Strip inline comments if present
-                    if " #" in v:
-                        v = v.split(" #", 1)[0].strip()
-                    elif "\t#" in v:
-                        v = v.split("\t#", 1)[0].strip()
-
-                v = os.path.expandvars(os.path.expanduser(v)).strip()
-                if k:
-                    ENV_CONFIG[k] = v
-                    # Strictly override os.environ with the explicit .env value
-                    os.environ[k] = v
-    except Exception as exc:
-        print(f"Warning: Failed to parse .env file at {env_file}: {exc}")
-
+    ENV_CONFIG.update(load_environment(PROJECT_ROOT))
     return ENV_CONFIG
 
 
 _load_env_file()
-
 
 def normalize_remote_path(value: str, remote_name: str | None = None) -> str:
     """Normalize a dataset path and strip any configured remote prefix."""
@@ -3353,27 +3309,40 @@ class AnnotationDesktopApp(tk.Tk):
         curr_dir.mkdir(parents=True, exist_ok=True)
 
         self.central_log(f"Opening XAnyLabeling on workspace: {curr_dir}")
-        proc = self.agent.launch_xanylabeling(aid, rework=rework)
+        try:
+            proc = self.agent.launch_xanylabeling(aid, rework=rework)
+        except OSError as exc:
+            self.central_log(f"Editor launch failed: {exc}")
+            messagebox.showerror("Launch Failed", f"Could not start the configured editor: {exc}\nRun: python -m annotator_agent.doctor")
+            return
         if proc:
             self.central_log(f"X-AnyLabeling running (PID: {proc.pid}).")
 
             def wait_for_exit(p):
                 try:
-                    p.wait()
+                    exit_code = p.wait()
                 except Exception:
-                    pass
-                self.safe_after(0, self._on_xanylabeling_closed, aid, rework)
+                    exit_code = None
+                self.safe_after(0, self._on_xanylabeling_closed, aid, rework, exit_code)
 
             threading.Thread(target=wait_for_exit, args=(proc,), daemon=True).start()
         else:
             messagebox.showerror(
                 "Launch Failed",
-                "Could not launch XAnyLabeling.\nPlease ensure XAnyLabeling is installed in ~/xanylabeling-venv-new or your environment.",
+                "Could not launch X-AnyLabeling.\nSet XANYLABELING in .env to this device's editor executable.\nRun: python -m annotator_agent.doctor",
             )
 
-    def _on_xanylabeling_closed(self, assignment_id=None, rework=False) -> None:
+    def _on_xanylabeling_closed(self, assignment_id=None, rework=False, exit_code=0) -> None:
         self.central_log("[i] X-AnyLabeling was closed.")
         self.central_refresh_status(check_rework=False)
+        if exit_code != 0:
+            messagebox.showerror(
+                "Editor exited unexpectedly",
+                "X-AnyLabeling did not exit normally. Your work has not been submitted automatically.\n"
+                "Run: python -m annotator_agent.doctor\n"
+                "Launch the Local App from a terminal to see the editor error; check README.md for setup.",
+            )
+            return
         if assignment_id is not None:
             self.central_review_handoff(assignment_id, on_close=True, rework=rework)
 

@@ -22,7 +22,7 @@ def mark_saved_annotation_passed(image, sidecar):
         if not isinstance(data, dict) or data.get("checked") in (True, "failed"):
             return False
         if not isinstance(data.get("shapes"), list):
-            data["shapes"] = []
+            return False
         image_name = data.get("imagePath")
         if image_name is not None and (
             not isinstance(image_name, str)
@@ -113,12 +113,13 @@ def install_rectangle_compatibility(label_file_module):
 
     def load(file):
         data = decoder.load(file)
-        if isinstance(data, dict):
+        filename = getattr(file, "name", None)
+        if isinstance(data, dict) and isinstance(filename, (str, os.PathLike)) and Path(filename).name:
             data.setdefault("version", "2.3.0")
             data.setdefault("flags", {})
             if not isinstance(data.get("shapes"), list):
                 data["shapes"] = []
-            data.setdefault("imagePath", Path(getattr(file, "name", "")).with_suffix(".jpg").name)
+            data.setdefault("imagePath", Path(filename).with_suffix(".jpg").name)
             data.setdefault("imageData", None)
             if "description" not in data and (data.get("text") or data.get("label")):
                 data["description"] = str(data.get("text") or data.get("label"))
@@ -479,8 +480,8 @@ def main():
     try:
         from anylabeling.app import main as editor_main
     except ImportError as exc:
-        print(f"Starting X-AnyLabeling without automatic review: {exc}", file=sys.stderr)
-        os.execv(args.editor, [args.editor, *editor_args])
+        print(f"Cannot start X-AnyLabeling automatic review: {exc}. Run python -m annotator_agent.doctor.", file=sys.stderr)
+        return 1
 
     try:
         from PyQt6 import QtCore, QtGui
@@ -522,6 +523,7 @@ def main():
         )
     except (ImportError, AttributeError, sqlite3.Error) as exc:
         print(f"X-AnyLabeling automatic review unavailable: {exc}", file=sys.stderr)
+        return 1
     sys.argv = ["xanylabeling", *editor_args]
     return editor_main()
 

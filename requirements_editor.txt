@@ -1,0 +1,2 @@
+# Install in the separate editor environment with Python 3.12.
+x-anylabeling-cvhub[cpu]==4.3.4
