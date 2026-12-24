@@ -7,7 +7,7 @@ from datetime import datetime
 
 from annotator_agent.activity import REWORK_WORKFLOWS, mapped_images
 
-ACCEPTED = {"SUBMITTED", "PENDING_VALIDATION", "VALIDATED", "REANNOTATION_SUBMITTED"}
+ACCEPTED = {"SUBMITTED", "PENDING_VALIDATION", "VALIDATED", "REANNOTATION_SUBMITTED", "FINALIZED"}
 
 
 def review_day():
@@ -151,6 +151,14 @@ class ReviewHandoff:
                 SELECT COUNT(DISTINCT image_id) FROM review_daily_images
                 WHERE scope=? AND assignment_id=? AND submitted_date=?
             """, (scope, aid, day)).fetchone()[0]
+        if hasattr(self.agent, "journal"):
+            exact = set()
+            for operation in self.agent.journal.operations(scope, aid, {"stored_exact", "duplicate_exact"}):
+                receipt = json.loads(operation["receipt"])
+                when = datetime.fromisoformat(receipt["persisted_at"].replace("Z", "+00:00")).astimezone().date().isoformat()
+                if when == day:
+                    exact.add(operation["file_id"])
+            submitted = len(exact)
         return dict(reviewed=reviewed, edited=edited, unchanged=unchanged, submitted=submitted)
 
     def inspect_workspace(self, scope, aid, *, rework=False):
@@ -165,7 +173,10 @@ class ReviewHandoff:
         cleared = []
         for item, _, sidecar in paths:
             fid = item["file_id"]
-            if items[fid]["workflow"] in ACCEPTED:
+            if sidecar.is_file() and self.agent.journal.workspace_acknowledged(
+                scope, aid, fid, "rework" if rework else "original", sidecar.read_bytes(),
+                self.agent.workspace_for(aid, scope, rework=rework)
+            ):
                 continue
             data = read_annotation(sidecar)
             if isinstance(data, dict) and data.get("checked") is True:
@@ -182,33 +193,14 @@ class ReviewHandoff:
                     WHERE scope=? AND assignment_id=? AND image_id=? AND submitted_date IS NULL
                 """, cleared)
         self.record(scope, aid, checked)
-        remaining = sum(row["workflow"] not in ACCEPTED for row in items.values())
+        progress = self.agent.progress_for(aid, scope)
+        remaining = progress["rework_remaining_count" if rework else "original_remaining_count"] if progress else None
         local = sum(items[item["file_id"]]["workflow"] not in ACCEPTED for item, _, _ in paths)
         return {**self.summary(scope, aid), "ready": len(checked), "remaining": remaining,
-                "local_remaining": local, "not_downloaded": remaining - local}
+                "local_remaining": local, "not_downloaded": max(0, remaining - local) if remaining is not None else None}
 
     def remove_submitted(self, scope, aid, mapped, accepted_hashes):
         """Release only server-acknowledged pairs from the editable batch."""
-        removed = []
-        with self.agent.activity_service.workspace_lock:
-            for item, image, sidecar in mapped:
-                fid = item["file_id"]
-                if fid not in accepted_hashes:
-                    continue
-                checksum = accepted_hashes[fid]
-                try:
-                    if checksum and hashlib.sha256(sidecar.read_bytes()).hexdigest() != checksum:
-                        continue
-                    if not checksum and sidecar.exists():
-                        continue
-                    image.unlink(missing_ok=True)
-                    if checksum:
-                        sidecar.unlink(missing_ok=True)
-                except OSError:
-                    continue
-                removed.append(fid)
-            with closing(self.store.connection()) as conn, conn:
-                conn.executemany("""
-                    UPDATE activity_images SET present=0, ready=0, last_json_event=NULL
-                    WHERE scope=? AND assignment_id=? AND image_id=?
-                """, [(scope, aid, fid) for fid in removed])
+        # Legacy image-ID/hash cleanup has no exact operation receipt and cannot
+        # coordinate with an external editor. Retain all workspace files.
+        return []

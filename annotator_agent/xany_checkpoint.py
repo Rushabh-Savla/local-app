@@ -260,6 +260,7 @@ def install_automatic_review(
                 if img_path and ssd_store is not None and img_path in item_meta and sc_path.is_file():
                     from annotator_agent.storage import compute_sha256
                     meta = item_meta[img_path]
+                    ssd_store.capture_source(scope, assignment_id, meta["file_id"], sc_path.read_bytes())
                     data = json.loads(sc_path.read_bytes())
                     if isinstance(data, dict):
                         cs = compute_sha256(img_path) if img_path.is_file() else None
@@ -295,6 +296,7 @@ def install_automatic_review(
         if sidecar and sidecar.is_file() and ssd_store is not None and current in item_meta:
             meta = item_meta[current]
             try:
+                ssd_store.capture_source(scope, assignment_id, meta["file_id"], sidecar.read_bytes())
                 data = json.loads(sidecar.read_bytes())
                 if isinstance(data, dict):
                     from annotator_agent.storage import compute_sha256

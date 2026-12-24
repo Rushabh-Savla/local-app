@@ -129,16 +129,19 @@ class AnnotationActivityView(tk.Frame):
         self.assignments.configure(values=tuple(self.assignment_choices))
         self.selection.set(active_label)
         self.identity.configure(text=f"Annotator  {agent.saved_username or '—'}")
-        final = {"SUBMITTED", "PENDING_VALIDATION", "VALIDATED", "REANNOTATION_SUBMITTED"}
-        submitted = sum(row["workflow"] in final or row["rework_round"] > 0 for row in rows)
+        progress = agent.progress_for(assignment["assignment_id"], scope) if assignment else None
+        # Lifetime/current membership come from the backend, never local file counts.
+        metadata = agent.assignment_metadata.get((scope, assignment["assignment_id"]), {}) if assignment else {}
         values = (
-            len(rows), sum(bool(row["version"]) for row in rows),
+            progress["assigned_current_count"] if progress else "unknown",
+            sum(bool(row["version"]) for row in rows),
             sum(bool(row["created"]) for row in rows), sum(bool(row["updated"]) for row in rows),
-            sum(bool(row["ready"]) and row["workflow"] != "REJECTED" for row in rows), submitted,
-            sum(row["workflow"] in {"PENDING_VALIDATION", "REANNOTATION_SUBMITTED"} for row in rows),
-            sum(row["workflow"] == "VALIDATED" for row in rows),
-            sum(row["workflow"] in {"REJECTED", "REANNOTATION_IN_PROGRESS"} for row in rows),
-            len(rows) - submitted,
+            sum(bool(row["ready"]) and row["workflow"] != "REJECTED" for row in rows),
+            progress["lifetime_submitted_count"] if progress else "unknown",
+            metadata.get("pending_review_count", "unknown"),
+            metadata.get("accepted_count", "unknown"),
+            progress["rework_remaining_count"] if progress else "unknown",
+            progress["original_remaining_count"] if progress else "unknown",
         )
         for metric, value in zip(self.metrics.values(), values):
             metric.configure(text=str(value) if assignment else "—")
@@ -152,13 +155,17 @@ class AnnotationActivityView(tk.Frame):
             f"     Last successful sync  {self.display_time(last_sync)}\n"
             f"Pending sync events  {pending}     Modification events  {saves}"
         )
+        if progress and progress["history_coverage"] == "partial":
+            summary += f"\nHistory incomplete: {progress['history_unknown_count']} images lack submission evidence."
+        if progress and progress["status_inconsistent"]:
+            summary += "\nAssignment status conflict: contact your supervisor; local work is retained."
         if errors:
             summary += f"     Rejected sync events  {errors}"
         if agent.activity_service.status:
             summary += f"     {agent.activity_service.status}"
         if report:
             summary += (
-                f'\nToday: {report["reviewed"]} checked · {report["edited"]} labels changed or added'
+                f'\nThis device today: {report["reviewed"]} checked · {report["edited"]} labels changed or added'
                 f' · {report["unchanged"]} accepted as-is · {report["submitted"]} submitted for validation'
             )
         self.sync.configure(text=summary if assignment else "Download an assignment to begin tracking annotation activity.")

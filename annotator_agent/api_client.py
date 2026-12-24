@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union
 import httpx
@@ -44,7 +45,7 @@ class AnnotationServerClient:
         with self._session_lock:
             if session == self._rejected_session:
                 raise SessionAuthenticationError()
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", **kwargs.pop("headers", {})}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         resp = self._client.request(method, f"{base_url}{path}", headers=headers, **kwargs)
@@ -68,31 +69,42 @@ class AnnotationServerClient:
             self._rejected_session = None
         return token
 
-    def get_my_assignments(self) -> List[Dict[str, Any]]:
+    def authenticate(self, username, password, *, base_url):
+        """Return credentials without changing another concurrent session."""
+        response = self._client.post(f"{base_url}/api/v1/auth/login", json={"username": username, "password": password})
+        response.raise_for_status()
+        token = response.json()["access_token"]
+        with self._session_lock:
+            if self._rejected_session == (base_url, token):
+                self._rejected_session = None
+        return token
+
+    def get_my_assignments(self, *, session=None) -> List[Dict[str, Any]]:
         """Fetch assignments assigned to currently authenticated user."""
         resp = self._request_for_session(
-            "GET", "/api/v1/assignments", base_url=self.base_url.rstrip("/"), token=self.token,
+            "GET", "/api/v1/assignments", **(session or {"base_url": self.base_url.rstrip("/"), "token": self.token}),
         )
         if resp.status_code != 200:
             raise RuntimeError(f"Failed to fetch assignments: {resp.text}")
         return resp.json()
 
     def sync_annotation_activity(
-        self, events: List[Dict[str, Any]], *, base_url: str, token: str,
+        self, events: List[Dict[str, Any]], *, base_url: str, token: str, device_token=None,
     ) -> Dict[str, Any]:
         resp = self._request_for_session(
             "POST", "/api/v1/annotation-activity/sync", base_url=base_url.rstrip("/"), token=token,
             json={"events": events},
+            headers={"X-Device-Token": device_token} if device_token else {},
             timeout=8.0,
         )
         resp.raise_for_status()
         return resp.json()
 
-    def get_datasets(self) -> List[Dict[str, Any]]:
+    def get_datasets(self, *, session=None) -> List[Dict[str, Any]]:
         """Fetch registered datasets to show friendly project titles and names."""
-        url = f"{self.base_url}/api/v1/datasets"
         try:
-            resp = self._client.get(url, headers=self.headers)
+            resp = self._request_for_session("GET", "/api/v1/datasets",
+                **(session or {"base_url": self.base_url.rstrip("/"), "token": self.token}))
             if resp.status_code == 200:
                 return resp.json()
         except Exception:
@@ -110,15 +122,41 @@ class AnnotationServerClient:
         except Exception as exc:
             return {"connected": False, "error": str(exc)}
 
-    def get_assignment_manifest(self, assignment_id: int) -> Dict[str, Any]:
-        """Fetch manifest of items for an assignment."""
-        resp = self._request_for_session(
-            "GET", f"/api/v1/assignments/{assignment_id}/manifest",
-            base_url=self.base_url.rstrip("/"), token=self.token,
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(f"Failed to fetch manifest: {resp.text}")
-        return resp.json()
+    def get_me(self, *, session=None):
+        return self._json_request("GET", "/api/v1/auth/me", session=session)
+
+    def _json_request(self, method, path, *, session=None, **kwargs):
+        response = self._request_for_session(method, path,
+            **(session or {"base_url": self.base_url.rstrip("/"), "token": self.token}), **kwargs)
+        response.raise_for_status()
+        return response.json()
+
+    def get_assignment(self, assignment_id, *, session=None):
+        return self._json_request("GET", f"/api/v1/assignments/{assignment_id}", session=session)
+
+    def get_assignment_manifest(self, assignment_id: int, *, include_completed=False, queue=None, session=None):
+        params = {}
+        if include_completed:
+            params["include_completed"] = "true"
+        if queue:
+            params["queue"] = queue
+        response = self._request_for_session("GET", f"/api/v1/assignments/{assignment_id}/manifest",
+            **(session or {"base_url": self.base_url.rstrip("/"), "token": self.token}), params=params)
+        if response.status_code != 200:
+            raise RuntimeError(f"Failed to fetch manifest: {response.text}")
+        return response.json()
+
+    def submit_revisions(self, assignment_id, generation, items, *, session):
+        return self._json_request("POST", "/api/v1/submissions/revisions/bulk", session=session,
+            json={"assignment_id": assignment_id, "ownership_generation": generation, "items": items}, timeout=120.0)
+
+    def reconcile_revisions(self, operation_ids, *, session):
+        return self._json_request("POST", "/api/v1/submissions/revisions/reconcile", session=session,
+            json={"operation_ids": operation_ids}, timeout=30.0)
+
+    def enroll_device(self, identifier, *, session):
+        return self._json_request("POST", "/api/v1/users/devices/enroll", session=session,
+            json={"device_identifier": identifier, "name": "Local annotation workstation"})
 
     def download_image(self, assignment_id: int, file_id: int) -> bytes:
         """Download raw image bytes for an assigned image with checksum verification."""
@@ -144,9 +182,12 @@ class AnnotationServerClient:
         progress_callback: Optional[Any] = None,
         include_annotations: bool = False,
         queue: Optional[str] = None,
+        file_ids=None,
+        session=None,
     ) -> Path:
         """Download assignment image batch as a single ZIP archive in 1 HTTP stream."""
-        url = f"{self.base_url}/api/v1/assignments/{assignment_id}/bundle"
+        identity = session or {"base_url": self.base_url.rstrip("/"), "token": self.token}
+        url = f"{identity['base_url']}/api/v1/assignments/{assignment_id}/bundle"
         params = {}
         if limit is not None and limit > 0:
             params["limit"] = limit
@@ -154,8 +195,11 @@ class AnnotationServerClient:
             params["queue"] = queue
         if include_annotations:
             params["include_annotations"] = "true"
+        if file_ids is not None:
+            params["file_ids"] = list(file_ids)
+        headers = {"Authorization": f"Bearer {identity['token']}"}
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._client.stream("GET", url, params=params, headers=self.headers, timeout=300.0) as resp:
+        with self._client.stream("GET", url, params=params, headers=headers, timeout=300.0) as resp:
             if resp.status_code != 200:
                 detail = resp.read().decode("utf-8", errors="ignore").strip()
                 raise RuntimeError(f"Failed to download assignment bundle: HTTP {resp.status_code}" + (f" ({detail})" if detail else ""))

@@ -10,12 +10,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import zipfile
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
+from annotator_agent.revisions import RevisionJournal
+from annotator_agent.workflow import ExactWorkflow
 from annotator_agent.activity import AnnotationActivityService, AnnotationActivityStore, manifest_workflow, mapped_images
 from annotator_agent.api_client import AnnotationServerClient
 from annotator_agent.local_cache import LocalAgentCache
@@ -67,7 +70,7 @@ def _prepare_submission_task_types(items, task_type=None):
         item["content_hash"] = hashlib.sha256(json.dumps(payload, indent=2).encode("utf-8")).hexdigest()
 
 
-class AnnotatorAgent:
+class AnnotatorAgent(ExactWorkflow):
     """Desktop agent running on annotator workstation."""
 
     def __init__(
@@ -93,11 +96,17 @@ class AnnotatorAgent:
         self.token_file = self.state_dir / "agent_token.json"
 
         self._ensure_paths()
-        self.ram_root = ram_root_dir(self.root)
+        self.ram_root = ram_root_dir(self.root) / hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
         self.ram_root.mkdir(parents=True, exist_ok=True)
         self.cache = LocalAgentCache(self.state_dir / "agent_cache.db")
         self.ssd_archive = SsdArchiveStore(self.state_dir / "agent_cache.db", self.batches_dir / "ssd_archive")
         self.client = AnnotationServerClient(base_url=self.server_url)
+        self.user_id = None
+        self._session_epoch = 0
+        self._download_lock = threading.Lock()
+        self._submission_lock = threading.Lock()
+        self._metadata_lock = threading.RLock()
+        self.journal = RevisionJournal(self.cache)
         self._load_token()
         self.activity = AnnotationActivityStore(self.cache)
         self.activity_service = AnnotationActivityService(self)
@@ -114,11 +123,11 @@ class AnnotatorAgent:
 
     @property
     def activity_scope(self):
-        if (not self.saved_username or self.auth_server != self.client.base_url.rstrip("/")
+        if (not self.user_id or not self.saved_username or self.auth_server != self.client.base_url.rstrip("/")
                 or self.activity_token != self.client.token):
             return None
         return hashlib.sha256(
-            f"{self.auth_server}\0{self.saved_username}".encode("utf-8")
+            f"{self.auth_server}\0uid:{self.user_id}".encode("utf-8")
         ).hexdigest()
 
     def workspace_for(self, assignment_id, scope=None, *, rework=False):
@@ -126,7 +135,16 @@ class AnnotatorAgent:
         if assignment_id is None or scope is None:
             return self.legacy_dir
         folder = "reannotation" if rework else "workspaces"
-        return self.ram_root / folder / scope / str(int(assignment_id))
+        base = self.ram_root / folder / scope / str(int(assignment_id))
+        active = self.journal.workspace_paths(scope, assignment_id, "rework" if rework else "original", active_only=True)
+        if active and Path(active[0]).resolve().is_relative_to(base.resolve()):
+            return Path(active[0])
+        return base
+
+    def workspaces_for(self, assignment_id, scope, *, rework=False):
+        current = self.workspace_for(assignment_id, scope, rework=rework)
+        paths = self.journal.workspace_paths(scope, assignment_id, "rework" if rework else "original")
+        return list(dict.fromkeys([current, *(Path(path) for path in paths)]))
 
     def legacy_workspace_for(self, assignment_id, scope=None, *, rework=False):
         scope = scope or self.activity_scope
@@ -160,45 +178,30 @@ class AnnotatorAgent:
                 return
         except (AttributeError, IndexError, KeyError, TypeError, ValueError, binascii.Error):
             return
+        if "scope" in manifest:
+            self.journal.register_manifest(scope, manifest)
         self.activity.register(scope, {
             **manifest,
             "annotator_id": owner_id,
-            "project_id": manifest.get("project_id") or manifest.get("dataset_id")
-            or metadata.get("project_id") or metadata.get("dataset_id"),
+            "project_id": manifest.get("project_id") if "project_id" in manifest else metadata.get("project_id"),
             "assignment_status": manifest.get("assignment_status") or metadata.get("status"),
         })
 
-    def list_assignments(self):
-        scope = self.activity_scope
-        assignments = self.client.get_my_assignments()
-        for assignment in assignments:
-            self.assignment_metadata[scope, assignment["id"]] = assignment
+    def list_assignments(self, context=None):
+        context = context or self.operation_context()
+        with self._metadata_lock:
+            self.ensure_context(context)
+            assignments = self.client.get_my_assignments(session=context.session)
+            self.ensure_context(context)
+            for assignment in assignments:
+                self.assignment_metadata[context.scope, assignment["id"]] = assignment
+                if "progress" in assignment:
+                    self.journal.save_progress(context.scope, assignment["id"], assignment["progress"])
         return assignments
 
     def adopt_legacy_workspace(self, assignment_id, items, workspace):
-        """Move legacy pairs only when the old download hash verifies the image identity."""
-        if workspace == self.legacy_dir or not self.legacy_dir.is_dir():
-            return
-        with closing(self.cache._get_connection()) as conn, conn:
-            hashes = dict(conn.execute(
-                "SELECT file_id, local_hash FROM local_items WHERE assignment_id=? AND local_hash IS NOT NULL",
-                (assignment_id,),
-            ))
-        for item, image, sidecar in mapped_images(self.legacy_dir, items):
-            checksum = hashes.get(item["file_id"])
-            if not checksum or hashlib.sha256(image.read_bytes()).hexdigest() != checksum:
-                continue
-            destination = workspace / image.relative_to(self.legacy_dir)
-            target_json = destination.with_suffix(".json")
-            if destination.exists() or target_json.exists():
-                continue
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            # Leave the source intact until the pair is copied.
-            if sidecar.is_file():
-                shutil.copy2(sidecar, target_json)
-            shutil.copy2(image, destination)
-            sidecar.unlink(missing_ok=True)
-            image.unlink()
+        # Unscoped hashes do not establish ownership. Legacy data stays in place.
+        return
 
     def _load_token(self):
         self.saved_username = None
@@ -211,14 +214,26 @@ class AnnotatorAgent:
                 if self.auth_server == self.client.base_url:
                     self.client.token = self.activity_token = data.get("access_token")
                     self.saved_username = data.get("username")
+                    self.user_id = data.get("user_id") or self._token_user_id(self.client.token)
             except Exception:
                 pass
 
+    @staticmethod
+    def _token_user_id(token):
+        try:
+            payload = token.split(".")[1]
+            uid = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["uid"]
+            return int(uid) if int(uid) > 0 else None
+        except (AttributeError, IndexError, KeyError, ValueError, TypeError, binascii.Error):
+            return None
+
     def _save_token(self, token: str, username: str):
+        self._session_epoch += 1
+        self.user_id = self._token_user_id(token) or self.user_id
         self.saved_username = username
         self.activity_token = token
         self.auth_server = self.client.base_url.rstrip("/")
-        data = {"access_token": token, "username": username, "server_url": self.auth_server,
+        data = {"access_token": token, "username": username, "user_id": self.user_id, "server_url": self.auth_server,
                 "updated_at": int(time.time())}
         self.token_file.write_text(json.dumps(data), encoding="utf-8")
         try:
@@ -228,13 +243,21 @@ class AnnotatorAgent:
 
     def login(self, username: str, password: str):
         """Authenticate with central server."""
-        token = self.client.login(username, password)
+        self._session_epoch += 1
+        epoch = self._session_epoch
+        base_url = self.client.base_url.rstrip("/")
+        token = self.client.authenticate(username, password, base_url=base_url)
+        identity = self.client.get_me(session={"base_url": base_url, "token": token})
+        if epoch != self._session_epoch or self.client.base_url.rstrip("/") != base_url:
+            raise RuntimeError("Sign-in superseded by another session; response discarded")
+        self.client.token = token
+        self.user_id = int(identity["id"])
         self._save_token(token, username)
         logger.info(f"Successfully authenticated as '{username}' to {self.server_url}.")
 
-    def get_active_assignment(self) -> Optional[Dict[str, Any]]:
+    def get_active_assignment(self, context=None) -> Optional[Dict[str, Any]]:
         """Find active assignment in READY, IN_PROGRESS, or PREPARING status."""
-        assignments = self.list_assignments()
+        assignments = self.list_assignments(context)
         for a in assignments:
             if a["status"] in {"READY", "IN_PROGRESS", "PREPARING"}:
                 return a
@@ -257,198 +280,18 @@ class AnnotatorAgent:
             if _is_rework_item(it)
         ]
 
-    def sync_manifest_rework(self, assignment_id: int) -> List[Dict[str, Any]]:
-        """Sync manifest rework items and reset their local_state to PENDING."""
-        scope = self.activity_scope
-        manifest = self.client.get_assignment_manifest(assignment_id)
-        if scope != self.activity_scope:
-            return []
-        self._register_manifest(manifest, scope)
-        with self.activity_service.workspace_lock:
-            self.adopt_legacy_workspace(assignment_id, manifest.get("items", []), self.workspace_for(assignment_id, scope))
-            self._separate_returned_files(scope, assignment_id, manifest.get("items", []))
-        self.cache.save_manifest(manifest)
-
-        rework_items = [
-            {
-                "file_id": it["file_id"],
-                "relative_path": it.get("relative_path", ""),
-                "rejection_reason": it.get("rejection_reason") or "",
-            }
-            for it in manifest.get("items", [])
-            if _is_rework_item(it)
-        ]
-        if rework_items:
-            with closing(self.cache._get_connection()) as conn, conn:
-                conn.executemany(
-                    "UPDATE local_items SET local_state='PENDING' WHERE assignment_id=? AND file_id=?",
-                    [(assignment_id, it["file_id"]) for it in rework_items],
-                )
-                conn.commit()
-        return rework_items
+    def sync_manifest_rework(self, assignment_id: int):
+        context = self.operation_context()
+        manifest = self.manifest_snapshot(assignment_id, context)
+        # Files stay in their existing workspace; no manifest may move/delete edits.
+        return [item for item in manifest.get("items", []) if item.get("queue") == "rework"]
 
     def _separate_returned_files(self, scope, assignment_id, items):
-        if not scope:
-            return
-        original = self.workspace_for(assignment_id, scope)
-        reannotation = self.workspace_for(assignment_id, scope, rework=True)
-        for item, image, sidecar in mapped_images(original, items):
-            if not _is_rework_item(item):
-                continue
-            destination = reannotation / image.relative_to(original)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            label = destination.with_suffix(".json")
-            if sidecar.is_file():
-                if label.exists():
-                    content = sidecar.read_bytes()
-                    backup = self.backups_dir / scope / str(assignment_id) / str(item["file_id"])
-                    backup.mkdir(parents=True, exist_ok=True)
-                    (backup / f"{hashlib.sha256(content).hexdigest()}.json").write_bytes(content)
-                    sidecar.unlink()
-                else:
-                    sidecar.replace(label)
-                    data = read_annotation(label)
-                    if isinstance(data, dict) and data.get("checked") is True:
-                        previous = label.read_bytes()
-                        saved = self.activity.restore_content(scope, assignment_id, item["file_id"])
-                        data["checked"] = False
-                        reset = json.dumps(data, ensure_ascii=False).encode("utf-8")
-                        label.write_bytes(reset)
-                        if saved is None or saved == previous:
-                            self.activity.observe_batch(scope, assignment_id, [
-                                (item["file_id"], label.name, reset, None, True),
-                            ])
-            image.replace(destination)
+        # Eligibility must never move or overwrite an unsent alternative.
+        return
 
-    def fetch_batch(
-        self,
-        assignment_id: int,
-        limit: Optional[int] = None,
-        progress_callback: Optional[Any] = None,
-        *,
-        rework: bool = False,
-    ) -> int:
-        """Download work for the selected assignment queue."""
-        scope = self.activity_scope
-        original = self.workspace_for(assignment_id, scope)
-        workspace = self.workspace_for(assignment_id, scope, rework=rework)
-        manifest = self.client.get_assignment_manifest(assignment_id)
-        self._register_manifest(manifest, scope)
-        items = manifest.get("items", [])
-        self.cache.save_manifest(manifest)
-        with self.activity_service.workspace_lock:
-            self.adopt_legacy_workspace(assignment_id, items, original)
-            self._separate_returned_files(scope, assignment_id, items)
-        eligible = [
-            item for item in items
-            if _is_rework_item(item) == rework and manifest_workflow(item) not in ACCEPTED
-        ]
-        if not eligible:
-            return 0
-
-        # Recover any committed SSD pairs and drafts before downloading
-        self.recover_assignment_state(assignment_id, scope, rework=rework, items=eligible, allow_download=False)
-
-        requested_limit = limit or self.batch_size or 2000
-        present_ids = {item["file_id"] for item, _, _ in mapped_images(workspace, eligible)}
-        not_yet_downloaded = [item for item in eligible if item["file_id"] not in present_ids]
-        effective_limit = compute_ram_batch_limit(
-            not_yet_downloaded or eligible,
-            requested_limit,
-            ram_path=workspace,
-            max_chunk_items=250,
-        )
-        by_path = {}
-        flat_counts = Counter(Path(item["relative_path"]).name for item in items)
-        flat_labels = Counter(Path(item["relative_path"]).with_suffix(".json").name for item in items)
-        for item in eligible:
-            image = Path(item["relative_path"])
-            if image.is_absolute() or ".." in image.parts:
-                continue
-            label = image.with_suffix(".json")
-            by_path[image.as_posix()] = image
-            by_path[label.as_posix()] = label
-            if flat_counts[image.name] == 1:
-                by_path[image.name] = image
-            if flat_labels[label.name] == 1:
-                by_path[label.name] = label
-
-        workspace.mkdir(parents=True, exist_ok=True)
-        imported_sidecars = []
-        queue = "rework" if rework else "original"
-        ram_bundles_dir = self.ram_root / "bundles"
-        ram_bundles_dir.mkdir(parents=True, exist_ok=True)
-        bundle = ram_bundles_dir / f"assignment_{scope}_{assignment_id}_{queue}.zip"
-
-        def on_stream_progress(downloaded, total):
-            if progress_callback and total:
-                progress_callback(int(downloaded / total * 100), 100)
-
-        try:
-            self.client.download_assignment_bundle(
-                assignment_id, bundle, limit=effective_limit, progress_callback=on_stream_progress,
-                include_annotations=True, queue=queue,
-            )
-            with self.activity_service.workspace_lock, zipfile.ZipFile(bundle) as archive:
-                for member in archive.infolist():
-                    relative = by_path.get(member.filename)
-                    if relative is None or member.is_dir():
-                        continue
-                    destination = workspace / relative
-                    if destination.exists() or not destination.resolve().is_relative_to(workspace.resolve()):
-                        continue
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
-                        staged = Path(staging) / destination.name
-                        with archive.open(member) as source, staged.open("wb") as target:
-                            shutil.copyfileobj(source, target)
-                        staged.replace(destination)
-                    if destination.suffix.lower() == ".json":
-                        data = read_annotation(destination)
-                        if isinstance(data, dict) and data.get("checked") is not False:
-                            data["checked"] = False
-                            destination.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                        imported_sidecars.append(destination)
-        except Exception as exc:
-            logger.warning("Could not download %s bundle for assignment %s: %s", queue, assignment_id, exc)
-        finally:
-            bundle.unlink(missing_ok=True)
-
-        present_ids = {item["file_id"] for item, _, _ in mapped_images(workspace, eligible)}
-        remaining = [item for item in eligible if item["file_id"] not in present_ids]
-        for item in remaining[:max(0, min(effective_limit, len(eligible)) - len(present_ids))]:
-            destination = workspace / item["relative_path"]
-            if not destination.resolve().is_relative_to(workspace.resolve()):
-                continue
-            try:
-                content = self.client.download_image(assignment_id, item["file_id"])
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes(content)
-            except Exception as exc:
-                logger.warning("Could not download image %s: %s", item["file_id"], exc)
-
-        with self.activity_service.workspace_lock:
-            imported_sidecars.extend(self._import_mounted_annotations(scope, assignment_id, workspace, eligible))
-            self.prepare_xanylabeling_workspace(workspace)
-            self._restore_rework(workspace, scope, assignment_id, eligible, imported_sidecars)
-            paths = list(mapped_images(workspace, eligible))
-            if imported_sidecars:
-                imported = set(imported_sidecars)
-                self.review.capture_baselines(
-                    scope, assignment_id, (entry for entry in paths if entry[2] in imported), replace=True,
-                )
-            self.review.capture_baselines(scope, assignment_id, paths)
-        with closing(self.cache._get_connection()) as conn, conn:
-            conn.executemany("""
-                UPDATE local_items SET local_state='DOWNLOADED', local_hash=?
-                WHERE assignment_id=? AND file_id=? AND local_state != 'SUBMITTED'
-            """, [(hashlib.sha256(image.read_bytes()).hexdigest(), assignment_id, item["file_id"])
-                  for item, image, _ in paths])
-        if not paths:
-            raise RuntimeError(f"No {queue} images could be downloaded for assignment {assignment_id}.")
-        if progress_callback:
-            progress_callback(len(paths), len(paths))
-        return len(paths)
+    def fetch_batch(self, assignment_id, limit=None, progress_callback=None, *, rework=False, context=None):
+        return self.fetch_exact_batch(assignment_id, limit, progress_callback, rework=rework, context=context)
 
     def _import_mounted_annotations(self, scope, assignment_id, workspace, items):
         """Fill missing sidecars from the NAS workspace reported by the authenticated API."""
@@ -606,8 +449,12 @@ class AnnotatorAgent:
         passed_restored = 0
         drafts_restored = 0
 
+        allowed = {item["file_id"] for item in (items if items is not None else self.journal.items(scope, assignment_id, eligible_only=True))
+                   if item.get("queue") == ("rework" if rework else "original")}
         passed_pairs = self.ssd_archive.get_passed_pairs(scope, assignment_id)
         for image_id, row in passed_pairs.items():
+            if image_id not in allowed:
+                continue
             if row["submitted_at"] is not None:
                 continue
             src_img = Path(row["image_path"])
@@ -625,6 +472,8 @@ class AnnotatorAgent:
 
         drafts = self.ssd_archive.get_drafts(scope, assignment_id)
         for image_id, row in drafts.items():
+            if image_id not in allowed:
+                continue
             if image_id in passed_pairs:
                 continue
             src_draft = Path(row["draft_path"])
@@ -727,219 +576,10 @@ class AnnotatorAgent:
             pass
         return proc
 
-    def sync_annotations(
-        self,
-        assignment_id: int,
-        ownership_generation: int,
-        declare_remaining_as_background: bool = False,
-        background_reason: str = "Intentional background/negative image without target objects",
-        *,
-        checked_only: bool = False,
-        rework: bool = False,
-    ) -> Dict[str, Any]:
-        """
-        Scan local directory for completed annotation JSON files, validate syntax,
-        create local backups, submit to central server, and optionally declare
-        remaining unannotated batch images as background/negative images.
-        """
-        scope = self.activity_scope
-        workspace = self.workspace_for(assignment_id, scope, rework=rework)
-        manifest = self.client.get_assignment_manifest(assignment_id)
-        self._register_manifest(manifest, scope)
-        manifest_items = manifest.get("items", [])
-        with self.activity_service.workspace_lock:
-            self.adopt_legacy_workspace(assignment_id, manifest_items, self.workspace_for(assignment_id, scope))
-            self._separate_returned_files(scope, assignment_id, manifest_items)
-        selected_items = [item for item in manifest_items if _is_rework_item(item) == rework]
-        mapped = list(mapped_images(workspace, selected_items))
-        ssd_passed = self.ssd_archive.get_passed_pairs(scope, assignment_id) if scope else {}
-
-        submitted = 0
-        errors = 0
-        failure_reasons = []
-        submitted_file_ids = set()
-        annotation_file_ids = set()
-        batch_items = []
-        versions = {}
-        checked_rows = []
-        already_accepted = {}
-        for item, _, local_json in mapped:
-            file_id = item["file_id"]
-            if checked_only and file_id in ssd_passed:
-                ssd_json = Path(ssd_passed[file_id]["json_path"])
-                if ssd_json.is_file():
-                    local_json = ssd_json
-            if not local_json.is_file():
-                continue
-            annotation_file_ids.add(file_id)
-            try:
-                with self.activity_service.workspace_lock:
-                    content_bytes = local_json.read_bytes()
-                    annotation_data = json.loads(content_bytes)
-                    checksum = hashlib.sha256(content_bytes).hexdigest()
-                    if manifest_workflow(item) in ACCEPTED:
-                        with closing(self.activity.connection()) as conn:
-                            archived = conn.execute("""
-                                SELECT 1 FROM activity_submitted_copies
-                                WHERE scope=? AND assignment_id=? AND image_id=? AND checksum=?
-                            """, (scope, assignment_id, file_id, checksum)).fetchone()
-                        if archived:
-                            already_accepted[file_id] = checksum
-                        continue
-                    if checked_only:
-                        if not isinstance(annotation_data, dict) or annotation_data.get("checked") is not True:
-                            continue
-                        checked_rows.append((file_id, annotation_data, self.review.check_date(local_json)))
-                    version, rework_round = self.activity.archive_submission(
-                        scope, assignment_id, file_id, local_json.name, content_bytes,
-                    )
-                    backup_name = f"{checksum}.json"
-                    backup_dst = self.backups_dir / (scope or "legacy") / str(assignment_id) / str(file_id) / backup_name
-                    backup_dst.parent.mkdir(parents=True, exist_ok=True)
-                    if not backup_dst.exists():
-                        backup_dst.write_bytes(content_bytes)
-            except (OSError, ValueError) as exc:
-                logger.error(f"Failed to read/parse {local_json}: {exc}")
-                if not checked_only:
-                    errors += 1
-                continue
-            versions[file_id] = version, checksum
-            idemp_key = f"sub_{assignment_id}_{file_id}_{checksum[:16]}"
-            if rework_round:
-                idemp_key += f"_rework_{rework_round}"
-            batch_items.append({
-                "file_id": file_id,
-                "idempotency_key": idemp_key,
-                "content_hash": checksum,
-                "annotation_json": annotation_data,
-            })
-
-        def mark_submitted(file_id):
-            self.cache.mark_submitted(assignment_id, file_id)
-            self.activity.submitted(scope, assignment_id, file_id, *versions.get(file_id, (0, None)))
-            if scope and file_id in ssd_passed:
-                rev_hash = ssd_passed[file_id]["revision_hash"]
-                self.ssd_archive.mark_submitted(scope, assignment_id, file_id, rev_hash)
-            submitted_file_ids.add(file_id)
-
-        # Clean submitted images/JSONs from RAM workspace after server acknowledgment
-        def _cleanup_ram_submitted():
-            for item, local_img, local_json in mapped:
-                if item["file_id"] in submitted_file_ids:
-                    for p in (local_img, local_json):
-                        try:
-                            p.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-
-        if checked_only:
-            self.review.record(scope, assignment_id, checked_rows)
-        _prepare_submission_task_types(batch_items, manifest.get("task_type"))
-
-        chunk_size = 200 if checked_only else max(1, len(batch_items))
-        for offset in range(0, len(batch_items), chunk_size):
-            chunk = batch_items[offset:offset + chunk_size]
-            try:
-                resp = self.client.submit_annotations_bulk(
-                    assignment_id=assignment_id,
-                    ownership_generation=ownership_generation,
-                    items=chunk,
-                )
-                accepted_count = resp["submitted_count"]
-                validation_errors = resp.get("validation_errors", [])
-                failures = {failure["file_id"] for failure in validation_errors}
-                chunk_ids = {item["file_id"] for item in chunk}
-                if failures - chunk_ids or accepted_count != len(chunk_ids - failures):
-                    raise RuntimeError("The server returned an incomplete submission receipt. Refresh the task before retrying.")
-                errors += len(failures)
-                failure_reasons.extend(str(failure["error"]) for failure in validation_errors if failure.get("error"))
-                for itm in chunk:
-                    if itm["file_id"] not in failures:
-                        mark_submitted(itm["file_id"])
-                submitted += accepted_count
-                logger.info("Submitted %s annotations in one request.", accepted_count)
-            except Exception as exc:
-                if checked_only:
-                    errors += sum(item["file_id"] not in submitted_file_ids for item in batch_items[offset:])
-                    logger.warning("Checked image handoff paused: %s", exc)
-                    failure_reasons.append(str(exc))
-                    break
-                logger.warning(f"Bulk submission fell back to individual submit: {exc}")
-                for itm in chunk:
-                    try:
-                        result = self.client.submit_annotation(
-                            assignment_id=assignment_id,
-                            file_id=itm["file_id"],
-                            ownership_generation=ownership_generation,
-                            idempotency_key=itm["idempotency_key"],
-                            content_hash=itm["content_hash"],
-                            annotation_json=itm["annotation_json"],
-                        )
-                        if result.get("validation_state") not in (None, "VALID"):
-                            raise ValueError(result.get("error") or "Server validation failed")
-                        mark_submitted(itm["file_id"])
-                        submitted += 1
-                    except Exception as sub_exc:
-                        logger.error(f"Fallback submit failed for file {itm['file_id']}: {sub_exc}")
-                        errors += 1
-
-        _cleanup_ram_submitted()
-
-        if checked_only:
-            accepted_hashes = {file_id: versions[file_id][1] for file_id in submitted_file_ids}
-            accepted_hashes.update(already_accepted)
-            for file_id in already_accepted:
-                self.cache.mark_submitted(assignment_id, file_id)
-            self.review.acknowledge(scope, assignment_id, accepted_hashes)
-            self.review.remove_submitted(scope, assignment_id, mapped, accepted_hashes)
-            report = self.review.inspect_workspace(scope, assignment_id, rework=rework)
-            return {
-                **report, "submitted_now": submitted, "errors": errors,
-                **({"failure_reasons": list(dict.fromkeys(failure_reasons))[:3]} if failure_reasons else {}),
-                "batch_completed": errors == 0 and bool(manifest_items) and all(
-                    item["file_id"] in submitted_file_ids or manifest_workflow(item) in ACCEPTED
-                    for item in manifest_items
-                ),
-            }
-
-        # Optionally declare remaining local batch images as background
-        background_count = 0
-        if declare_remaining_as_background:
-            unannotated_file_ids = [
-                item["file_id"] for item, _, _ in mapped
-                if item["file_id"] not in annotation_file_ids | submitted_file_ids
-                and manifest_workflow(item) not in ACCEPTED
-            ]
-
-            if unannotated_file_ids:
-                try:
-                    logger.info(f"Declaring {len(unannotated_file_ids)} unannotated images as background...")
-                    self.client.declare_bulk_background(
-                        assignment_id=assignment_id,
-                        file_ids=unannotated_file_ids,
-                        reason=background_reason,
-                    )
-                    for file_id in unannotated_file_ids:
-                        mark_submitted(file_id)
-                    background_count = len(unannotated_file_ids)
-                except Exception as exc:
-                    logger.error(f"Failed to declare background images: {exc}")
-                    errors += 1
-
-        accepted_hashes = {fid: versions.get(fid, (0, None))[1] for fid in submitted_file_ids}
-        accepted_hashes.update(already_accepted)
-        self.review.remove_submitted(scope, assignment_id, mapped, accepted_hashes)
-        logger.info(f"Sync complete: {submitted} submitted, {background_count} background declared, {errors} errors.")
-        return {
-            "submitted": submitted,
-            "background": background_count,
-            "errors": errors,
-            "assignment_submitted": bool(manifest_items) and all(
-                item["file_id"] in submitted_file_ids or manifest_workflow(item) in ACCEPTED
-                for item in manifest_items
-            ),
-            "batch_completed": declare_remaining_as_background or (submitted > 0 and errors == 0 and len(annotation_file_ids) >= len(manifest_items)),
-        }
+    def sync_annotations(self, assignment_id, ownership_generation,
+                         declare_remaining_as_background=False, background_reason="", *, checked_only=False, rework=False, context=None):
+        return self.sync_exact_annotations(assignment_id, ownership_generation,
+            declare_remaining_as_background, background_reason, checked_only=checked_only, rework=rework, context=context)
 
     def status(self) -> Dict[str, Any]:
         """Check status of agent, active assignment, and local workspace."""
@@ -949,7 +589,7 @@ class AnnotatorAgent:
             try:
                 active = self.get_active_assignment()
                 if active:
-                    summary = self.cache.get_assignment_status_summary(active["id"])
+                    summary = {"local_eligible": len(self.journal.items(self.activity_scope, active["id"], eligible_only=True))}
             except Exception as exc:
                 logger.warning(f"Could not retrieve active assignment: {exc}")
 
@@ -964,27 +604,7 @@ class AnnotatorAgent:
 
     def clean_workspace(self, assignment_id: Optional[int] = None, clear_cache: bool = True, *, rework=False) -> int:
         """Clean the local current workspace directory and optionally clear cached download database records."""
-        count = 0
-        scope = self.activity_scope
-        assignment_id = assignment_id if assignment_id is not None else self.display_assignment_id
-        workspace = self.workspace_for(assignment_id, scope, rework=rework)
-        with self.activity_service.workspace_lock:
-            if workspace.exists():
-                for item in workspace.iterdir():
-                    if item.is_file() or item.is_symlink():
-                        item.unlink()
-                    elif item.is_dir():
-                        shutil.rmtree(item)
-                    count += 1
-            if assignment_id is not None:
-                self.activity.workspace_cleaned(scope, assignment_id, rework=rework)
-        # Clear database records of downloaded items if requested
-        if clear_cache and not rework:
-            self.cache.clear_local_cache(assignment_id=assignment_id)
-            logger.info(f"Cleaned {count} items from local workspace ({workspace}) and reset local cache database.")
-        else:
-            logger.info(f"Cleaned {count} items from local workspace ({workspace}).")
-        return count
+        raise RuntimeError("Workspace retention is enabled. Annotation revisions and backups are preserved.")
 
 
 def main():

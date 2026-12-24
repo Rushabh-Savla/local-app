@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="2" time="0.149" timestamp="2026-12-24T13:43:16.137170+05:30" hostname="easemyai-B460MDS3HV2"><testcase classname="tests.test_security_qa.SecurityQATests" name="test_configured_server_uses_https" time="0.001"><failure message="AssertionError: '' != 'https'&#10;+ https">self = &lt;test_security_qa.SecurityQATests testMethod=test_configured_server_uses_https&gt;
+
+    def test_configured_server_uses_https(self):
+        config = _load_env_file()
+        url = config.get("SERVER_URL", "")
+&gt;       self.assertEqual(urlparse(url).scheme, "https")
+E       AssertionError: '' != 'https'
+E       + https
+
+tests/test_security_qa.py:25: AssertionError</failure></testcase><testcase classname="tests.test_security_qa.SecurityQATests" name="test_saved_credentials_do_not_contain_plaintext_password" time="0.001"><failure message="AssertionError: 'fixture-password' == 'fixture-password'">self = &lt;test_security_qa.SecurityQATests testMethod=test_saved_credentials_do_not_contain_plaintext_password&gt;
+
+    def test_saved_credentials_do_not_contain_plaintext_password(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "credentials.json"
+            fake_app = SimpleNamespace(credentials_file=target)
+            AnnotationDesktopApp._save_credentials(fake_app, "annotator", "fixture-password")
+            data = json.loads(target.read_text(encoding="utf-8"))
+&gt;           self.assertNotEqual(data.get("password"), "fixture-password")
+E           AssertionError: 'fixture-password' == 'fixture-password'
+
+tests/test_security_qa.py:19: AssertionError</failure></testcase></testsuite></testsuites>

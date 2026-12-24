@@ -37,7 +37,7 @@ class SidecarEvents(FileSystemEventHandler):
 
 
 logger = logging.getLogger(__name__)
-BATCH_SIZE = 200
+BATCH_SIZE = 50
 REWORK_WORKFLOWS = {"REJECTED", "REANNOTATION_IN_PROGRESS"}
 MINIMUM_SHAPE_POINTS = {
     "point": 1, "line": 2, "linestrip": 2, "rectangle": 2, "circle": 2,
@@ -94,11 +94,17 @@ def manifest_workflow(item):
         return "VALIDATED"
     if state == "REJECTED" or (state == "ANNOTATING" and item.get("rejection_reason")):
         return "REJECTED"
-    if state in {"VERIFIED_COMPLETE", "BACKGROUND_DECLARED", "BACKGROUND_REVIEW", "PENDING_VALIDATION"}:
+    if state in {"VERIFIED_COMPLETE", "COMPLETED", "DUMPED"}:
+        return "FINALIZED"
+    if state in {"BACKGROUND_DECLARED", "BACKGROUND_REVIEW", "PENDING_VALIDATION"}:
         return "PENDING_VALIDATION"
-    if state in {"UPLOAD_PENDING", "SUBMITTED"}:
+    if state in {"UPLOAD_PENDING", "SUBMITTED", "RE_SUBMITTED", "REANNOTATION_SUBMITTED"}:
         return "SUBMITTED"
-    return "NOT_STARTED"
+    if state == "REANNOTATION_IN_PROGRESS":
+        return "REANNOTATION_IN_PROGRESS"
+    if state in {"PENDING", "DOWNLOADING", "ANNOTATING", "FAILED"}:
+        return "NOT_STARTED"
+    return "UNKNOWN"
 
 
 def mapped_images(root, items):
@@ -128,6 +134,8 @@ def mapped_images(root, items):
 class AnnotationActivityStore:
     def __init__(self, cache):
         self.cache = cache
+        from annotator_agent.revisions import RevisionJournal
+        self.revisions = RevisionJournal(cache)
         self._ensure_schema()
 
     def _ensure_schema(self):
@@ -214,17 +222,18 @@ class AnnotationActivityStore:
     def register(self, scope, manifest):
         project_id = manifest.get("project_id") or manifest.get("dataset_id")
         annotator_id = manifest.get("annotator_id")
-        if not scope or not project_id or not annotator_id:
+        if not scope or not annotator_id:
             return
         assignment_id = manifest["assignment_id"]
         with closing(self.connection()) as conn, conn:
             conn.execute("INSERT OR REPLACE INTO activity_assignments VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                         (scope, assignment_id, project_id, annotator_id,
+                         (scope, assignment_id, project_id or "", annotator_id,
                           str(manifest.get("task_type") or "xanylabeling").lower(),
                           manifest.get("assignment_status") or "IN_PROGRESS",
-                          manifest["lease_generation"], manifest["total_count"]))
-            conn.execute("UPDATE activity_images SET allocated=0 WHERE scope=? AND assignment_id=?",
-                         (scope, assignment_id))
+                          manifest["lease_generation"], manifest.get("assigned_current_count", manifest["total_count"])))
+            if manifest.get("scope") == "full_current_membership" and manifest.get("complete") is True:
+                conn.execute("UPDATE activity_images SET allocated=0 WHERE scope=? AND assignment_id=?",
+                             (scope, assignment_id))
             for item in manifest.get("items", []):
                 workflow = manifest_workflow(item)
                 conn.execute("""
@@ -267,7 +276,7 @@ class AnnotationActivityStore:
         with closing(self.connection()) as conn:
             return [dict(row) for row in conn.execute("""
                 SELECT image_id AS file_id, relative_path, present, workflow, rework_round, rejection_reason FROM activity_images
-                WHERE scope=? AND assignment_id=? AND allocated=1
+                WHERE scope=? AND assignment_id=?
             """, (scope, assignment_id))]
 
     def _event(self, conn, assignment, item, event_type, timestamp):
@@ -275,7 +284,9 @@ class AnnotationActivityStore:
         payload = {
             "event_id": event_id, "event_type": event_type,
             "device_id": self.device_id, "image_id": item["image_id"],
-            "project_id": assignment["project_id"], "annotator_id": assignment["annotator_id"],
+            "project_id": assignment["project_id"] or None, "annotator_id": assignment["annotator_id"],
+            "lease_generation": assignment["lease_generation"],
+            "annotation_metadata": item.get("annotation_metadata", {}),
             "assignment_id": assignment["assignment_id"], "task_type": assignment["task_type"],
             "annotation_version": item["version"], "checksum": item["checksum"],
             "event_timestamp": timestamp, "json_filename": item["json_filename"] or Path(item["relative_path"]).with_suffix(".json").name,
@@ -290,8 +301,8 @@ class AnnotationActivityStore:
         if event_type in {"JSON_CREATED", "JSON_UPDATED"}:
             conn.execute("INSERT INTO activity_versions VALUES (?, ?, ?, ?, ?)", (*key, item["version"], encoded))
 
-    def observe(self, scope, assignment_id, image_id, filename, content, modified_at=None, baseline=False):
-        return self.observe_batch(scope, assignment_id, [(image_id, filename, content, modified_at, baseline)])[0]
+    def observe(self, scope, assignment_id, image_id, filename, content, modified_at=None, baseline=False, generation="current"):
+        return self.observe_batch(scope, assignment_id, [(image_id, filename, content, modified_at, baseline, generation)])[0]
 
     def observe_batch(self, scope, assignment_id, observations):
         if not observations:
@@ -305,15 +316,25 @@ class AnnotationActivityStore:
                 return [0] * len(observations)
             return [self._observe(conn, assignment, *observation) for observation in observations]
 
-    def _observe(self, conn, assignment, image_id, filename, content, modified_at, baseline):
+    def _observe(self, conn, assignment, image_id, filename, content, modified_at, baseline, generation="current"):
+        if generation != "current":
+            assignment = {**dict(assignment), "lease_generation": generation}
         key = assignment["scope"], assignment["assignment_id"], image_id
         row = conn.execute("""
-            SELECT * FROM activity_images WHERE scope=? AND assignment_id=? AND image_id=? AND allocated=1
+            SELECT * FROM activity_images WHERE scope=? AND assignment_id=? AND image_id=?
         """, key).fetchone()
         if row is None:
             return 0
         item = dict(row)
         timestamp = utc_timestamp()
+        if content is not None:
+            from annotator_agent.revisions import retain_source
+            retain_source(conn, assignment["scope"], assignment["assignment_id"], image_id, content)
+            try:
+                parsed = json.loads(content)
+                item["annotation_metadata"] = {"shapes": parsed.get("shapes", []), "flags": parsed.get("flags", {})} if isinstance(parsed, dict) else {}
+            except (ValueError, UnicodeError):
+                item["annotation_metadata"] = {}
         if content is None:
             if item["present"]:
                 conn.execute("""
@@ -436,7 +457,9 @@ class AnnotationActivityStore:
         with closing(self.connection()) as conn:
             return [json.loads(row[0]) for row in conn.execute("""
                 SELECT payload FROM activity_events
-                WHERE scope=? AND acknowledged_at IS NULL AND rejected_reason IS NULL ORDER BY rowid LIMIT ?
+                WHERE scope=? AND acknowledged_at IS NULL AND rejected_reason IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM activity_wire w WHERE w.source_event_id=activity_events.event_id
+                                  AND w.state IN ('held','rejected','delivered')) ORDER BY rowid LIMIT ?
             """, (scope, BATCH_SIZE))]
 
     def apply_receipt(self, scope, sent, receipt):
@@ -556,7 +579,11 @@ class AnnotationActivityService:
                     return
                 scope, aid, image_id, _ = key
                 modified_at = datetime.fromtimestamp(signature[2] / 1e9, timezone.utc).isoformat()
-                self.store.observe(scope, aid, image_id, path.name, content, modified_at)
+                bindings = self.agent.journal.workspace_generations(scope, aid)
+                candidates = [(len(Path(root).parts), generation) for (root, fid), generation in bindings.items()
+                              if fid == image_id and path.is_relative_to(Path(root))]
+                generation = max(candidates)[1] if candidates else None
+                self.store.observe(scope, aid, image_id, path.name, content, modified_at, generation=generation)
                 self.observed[key] = signature
                 self.settling.pop(key, None)
         except OSError:
@@ -590,13 +617,14 @@ class AnnotationActivityService:
                 aid = assignment["assignment_id"]
                 items = self.store.items(scope, aid)
                 image_paths = []
+                bindings = self.agent.journal.workspace_generations(scope, aid)
                 for rework in (False, True):
-                    root = self.agent.workspace_for(aid, scope, rework=rework)
-                    if root.is_dir():
-                        queue = [item for item in items if (item["workflow"] in REWORK_WORKFLOWS) == rework]
-                        image_paths.extend(mapped_images(root, queue))
+                    for root in self.agent.workspaces_for(aid, scope, rework=rework):
+                        if root.is_dir():
+                            image_paths.extend((*entry, bindings.get((str(root), entry[0]["file_id"])))
+                                               for entry in mapped_images(root, items))
                 observations = []
-                for item, _, path in image_paths:
+                for item, _, path, generation in image_paths:
                     key = scope, aid, item["file_id"], path
                     seen.add(key)
                     signature = self._signature(path)
@@ -624,7 +652,7 @@ class AnnotationActivityService:
                         modified_at = datetime.fromtimestamp(signature[2] / 1e9, timezone.utc).isoformat()
                     elif self._signature(path) is not None:
                         continue
-                    observations.append((key, signature, (item["file_id"], path.name, content, modified_at, False)))
+                    observations.append((key, signature, (item["file_id"], path.name, content, modified_at, False, generation)))
                 if observations:
                     self.store.observe_batch(scope, aid, [observation for _, _, observation in observations])
                     for key, signature, _ in observations:
@@ -649,15 +677,10 @@ class AnnotationActivityService:
             wait = 1
             if token and scope and not self.agent.client.requires_login:
                 try:
-                    events = self.store.pending(scope)
-                    if events and session == (self.agent.activity_scope, self.agent.client.token, self.agent.client.base_url):
-                        # Snapshot credentials so account switches cannot send another account's queue.
-                        receipt = self.agent.client.sync_annotation_activity(events, base_url=base_url, token=token)
-                        if not self.store.apply_receipt(scope, events, receipt):
-                            raise ValueError("Server receipt omitted activity event IDs")
-                        wait = 0
+                    from annotator_agent.activity_delivery import ActivityDelivery
+                    ActivityDelivery(self.agent).deliver_once()
                     retries = 0
-                    self.status = ""
+                    self.status = self.agent.journal.delivery_status(scope)
                 except Exception as exc:
                     if not self.agent.client.requires_login:
                         retries += 1

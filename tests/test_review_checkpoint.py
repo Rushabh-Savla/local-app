@@ -95,8 +95,9 @@ class CheckpointTest(unittest.TestCase):
             self.addCleanup(ram_patch.stop)
             agent = AnnotatorAgent(server_url="http://127.0.0.1:9", local_root=directory)
             self.addCleanup(agent.client._client.close)
-            agent.client.token = "fixture"
-            agent._save_token("fixture", "annotator")
+            token = "fixture.eyJ1aWQiOjEwfQ.fixture"
+            agent.client.token = token
+            agent._save_token(token, "annotator")
             scope = agent.activity_scope
             workspace = agent.workspace_for(52)
             workspace.mkdir(parents=True)
@@ -128,7 +129,7 @@ class CheckpointTest(unittest.TestCase):
             self.assertNotIn("--qt-platform", command)
             self.assertTrue(launch.call_args.kwargs["env"]["PATH"].startswith(str(launcher.parent) + os.pathsep))
 
-    def test_manifest_with_null_project_id_uses_assignment_dataset(self):
+    def test_manifest_with_null_project_id_does_not_fabricate_project_identity(self):
         import base64
         from unittest.mock import patch
 
@@ -158,5 +159,5 @@ class CheckpointTest(unittest.TestCase):
                 agent._register_manifest(manifest, scope)
 
             assignment, = agent.activity.assignments(scope)
-            self.assertEqual(456, assignment["project_id"])
+            self.assertEqual("", assignment["project_id"])
             self.assertEqual([123], [item["file_id"] for item in agent.activity.items(scope, 52)])

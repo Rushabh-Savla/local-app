@@ -376,6 +376,8 @@ class AnnotationDesktopApp(tk.Tk):
         self.my_assignments_data: List[Dict[str, Any]] = []
         self.password_visible = False
         self.last_sync_success = False
+        self._xany_process: subprocess.Popen | None = None
+        self._xany_launch_in_progress = False
 
         # Widget references
         self.step2_widget_frame = None
@@ -447,6 +449,13 @@ class AnnotationDesktopApp(tk.Tk):
                 self.after(ms, func, *args)
         except Exception:
             pass
+
+    def session_after(self, context, callback, *args):
+        def apply():
+            if (self.agent and context.scope == self.agent.activity_scope
+                    and context.epoch == self.agent._session_epoch):
+                callback(*args)
+        self.safe_after(0, apply)
 
     def _init_colors(self) -> None:
         # Base Surfaces
@@ -2055,7 +2064,7 @@ class AnnotationDesktopApp(tk.Tk):
             ws_path = str(a.get("workspace_path", "")).lower()
             if not query or query in aid or query in scope or query in astatus or query in ws_path:
                 tag = "even" if idx % 2 == 0 else "odd"
-                count_display = f"{rework_cnt} Rejected" if rework_cnt else a.get("allocated_count", a.get("requested_count"))
+                count_display = f"{rework_cnt} Rejected" if rework_cnt else (a.get("progress") or {}).get("assigned_current_count", "unknown")
                 self.projects_tree.insert(
                     "",
                     "end",
@@ -2084,7 +2093,7 @@ class AnnotationDesktopApp(tk.Tk):
         ds = self.datasets_lookup.get(a.get("dataset_id"), {})
         p_name = ds.get("name") or f"Dataset #{a.get('dataset_id')}"
         p_title = ds.get("title") or ""
-        cnt = a.get("allocated_count") or a.get("requested_count") or 0
+        cnt = a["progress"]["assigned_current_count"] if a.get("progress") else "unknown"
         st = a.get("status") or "READY"
         raw_path = a.get("workspace_path") or ""
         clean_path = raw_path.replace("annotation_nas:", "").replace("ai_data_collection/test/", "")
@@ -2104,12 +2113,13 @@ class AnnotationDesktopApp(tk.Tk):
     def refresh_assignments(self) -> None:
         if not self.agent or not self.agent.client.token:
             return
+        context = self.agent.operation_context()
 
         def run():
             try:
-                assignments = self.agent.list_assignments()
-                datasets = self.agent.client.get_datasets()
-                self.datasets_lookup = {d["id"]: d for d in datasets}
+                assignments = self.agent.list_assignments(context)
+                datasets = self.agent.client.get_datasets(session=context.session)
+                datasets_lookup = {d["id"]: d for d in datasets}
 
                 hidden_statuses = {
                     "SUBMITTED",
@@ -2136,9 +2146,10 @@ class AnnotationDesktopApp(tk.Tk):
                     st = str(assignment.get("status") or "READY").upper()
                     if st == "CANCELLED":
                         continue
-                    ds = self.datasets_lookup.get(assignment.get("dataset_id"), {})
+                    ds = datasets_lookup.get(assignment.get("dataset_id"), {})
                     name = ds.get("title") or ds.get("name") or f"Dataset #{assignment.get('dataset_id')}"
-                    count = assignment.get("allocated_count") or assignment.get("requested_count") or 0
+                    progress = assignment.get("progress")
+                    count = progress["assigned_current_count"] if progress else None
                     if aid and st != "PREPARING":
                         try:
                             self.agent.sync_manifest_rework(aid)
@@ -2148,30 +2159,36 @@ class AnnotationDesktopApp(tk.Tk):
                             logger.debug("Could not refresh task queues for assignment %s", aid, exc_info=True)
                     items = self.agent.activity.items(self.agent.activity_scope, aid) if aid else []
                     returned = [item for item in items if item["workflow"] in REWORK_WORKFLOWS]
-                    submitted = sum(item["workflow"] in ACCEPTED or item["rework_round"] > 0 for item in items)
-                    if not items and aid:
-                        submitted = self.agent.cache.get_assignment_status_summary(aid).get("SUBMITTED", 0)
-
-                    if st not in hidden_statuses and (not count or submitted < count):
-                        label = f"Assignment #{aid} · {name} · {max(0, count - submitted)} remaining [{st}]"
+                    submitted = progress["lifetime_submitted_count"] if progress else None
+                    remaining = progress["original_remaining_count"] if progress else "unknown"
+                    can_show = bool(progress)
+                    if can_show or st not in hidden_statuses:
+                        warning = " · history incomplete" if progress and progress["history_coverage"] == "partial" else ""
+                        warning += " · status conflict" if progress and progress["status_inconsistent"] else ""
+                        label = f"Assignment #{aid} · {name} · {remaining} original remaining [{st}]{warning}"
                         ordinary = {**assignment, "_rework": False}
                         visible_assignments.append(ordinary)
                         choices.append(label)
                         choice_map[label] = ordinary
-                    if returned:
-                        label = f"Re-annotation #{aid} · {name} · {len(returned)} returned [REWORK]"
+                    rework_count = progress["rework_remaining_count"] if progress else 0
+                    if rework_count:
+                        label = f"Re-annotation #{aid} · {name} · {rework_count} returned [REWORK]"
                         correction = {
                             **assignment, "status": "REWORK", "_rework": True,
-                            "_rework_items": returned, "_rework_count": len(returned),
+                            "_rework_items": returned, "_rework_count": rework_count,
                         }
                         visible_assignments.append(correction)
                         choices.append(label)
                         choice_map[label] = correction
 
-                self.my_assignments_data = visible_assignments
-                self.assignment_choice_map = choice_map
+                self.agent.ensure_context(context)
 
                 def update():
+                    if context.scope != self.agent.activity_scope or context.epoch != self.agent._session_epoch:
+                        return
+                    self.datasets_lookup = datasets_lookup
+                    self.my_assignments_data = visible_assignments
+                    self.assignment_choice_map = choice_map
                     self._filter_projects_tree()
                     if choices:
                         if hasattr(self, "assignment_combobox"):
@@ -2200,7 +2217,8 @@ class AnnotationDesktopApp(tk.Tk):
                 self.safe_after(0, update)
             except Exception as exc:
                 err_msg = str(exc)
-                self.safe_after(0, lambda msg=err_msg: self.selected_assign_info_var.set(f"Could not load assignments: {msg}"))
+                self.safe_after(0, lambda msg=err_msg: self.selected_assign_info_var.set(f"Assignment data stale; refresh failed: {msg}")
+                                if context.scope == self.agent.activity_scope and context.epoch == self.agent._session_epoch else None)
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -2570,9 +2588,11 @@ class AnnotationDesktopApp(tk.Tk):
         for record in self.agent.activity.assignments(scope):
             aid = record["assignment_id"]
             status = record["assignment_status"]
+            progress = self.agent.progress_for(aid, scope)
             task = {
+                "progress": progress,
                 "id": aid, "dataset_id": record["project_id"], "status": status,
-                "allocated_count": record["total_count"], "lease_generation": record["lease_generation"],
+                "allocated_count": progress["assigned_current_count"] if progress else None, "lease_generation": record["lease_generation"],
             }
             items = self.agent.activity.items(scope, aid)
             pending = [item for item in items if item["workflow"] in REWORK_WORKFLOWS]
@@ -2623,8 +2643,13 @@ class AnnotationDesktopApp(tk.Tk):
                 self._save_credentials(username, password)
                 self.is_logged_in = True
                 self.central_log(f"✓ Successfully logged in as '{username}' to {server_url}")
+                if self.agent.journal.legacy_record_count():
+                    self.central_log("Existing work from the older app is retained separately and needs review before submission. Backend progress remains authoritative.")
 
+                context = self.agent.operation_context()
                 def on_success():
+                    if context.scope != self.agent.activity_scope or context.epoch != self.agent._session_epoch:
+                        return
                     self.login_error_var.set("")
                     self.user_badge_var.set(f"{username}")
                     self.sidebar_user_lbl.configure(text=username)
@@ -2655,6 +2680,7 @@ class AnnotationDesktopApp(tk.Tk):
 
     def central_logout(self) -> None:
         if self.agent:
+            self.agent._session_epoch += 1
             self.agent.client.token = None
             self.agent.display_assignment_id = None
             if self.agent.token_file.exists():
@@ -2683,78 +2709,71 @@ class AnnotationDesktopApp(tk.Tk):
             return
 
         username = self.central_user_var.get().strip()
+        context = self.agent.operation_context()
 
         def run():
             try:
                 selected = self.selected_assignment
-                active = selected or self.agent.get_active_assignment()
-
+                active = selected or self.agent.get_active_assignment(context)
+                stale = False
                 rework = bool((active or {}).get("_rework"))
-                if active:
-                    aid = active["id"]
-                    if check_rework and not self.agent.client.requires_login:
-                        try:
-                            self.agent.sync_manifest_rework(aid)
-                        except SessionAuthenticationError:
-                            pass
-                        except Exception:
-                            logger.debug("Could not refresh task queues for assignment %s", aid, exc_info=True)
-
-                if active:
-                    aid = active["id"]
-                    workspace = self.agent.workspace_for(aid, rework=rework)
-                    items = self.agent.activity.items(self.agent.activity_scope, aid)
-                    if items:
-                        eligible = [item for item in items if item["workflow"] not in ACCEPTED
-                                    and (item["workflow"] in REWORK_WORKFLOWS) == rework]
-                        paths = list(mapped_images(workspace, eligible))
-                        total_imgs = len(paths)
-                        total_jsons = sum(sidecar.is_file() for _, _, sidecar in paths)
-                    else:
-                        total_imgs, total_jsons = self._fast_count_workspace(str(workspace))
-                    rework_items = [item for item in items if item["workflow"] in REWORK_WORKFLOWS] if rework else []
-                    count = len(rework_items) if rework else active.get("allocated_count", active.get("requested_count", 0))
-                    status_text = active.get("status", "READY")
-                    raw_nas_path = active.get("workspace_path") or ""
-                    nas_path = raw_nas_path.replace("annotation_nas:", "").replace("ai_data_collection/test/", "")
-                    if rework:
-                        submitted_in_db = 0
-                    elif items:
-                        submitted_in_db = sum(item["workflow"] in ACCEPTED or item["rework_round"] > 0 for item in items)
-                    else:
-                        submitted_in_db = self.agent.cache.get_assignment_status_summary(aid).get("SUBMITTED", 0)
-                else:
-                    aid = None
-                    count = 0
-                    total_imgs = total_jsons = 0
-                    status_text = "NONE"
-                    nas_path = ""
-                    submitted_in_db = 0
-                    rework_items = []
-
-                review_mode = rework or bool(aid and self.agent.review.has_existing_labels(self.agent.activity_scope, aid))
-
-                # Progress percentage based on rework count (if returned) or allocated count
-                target_count = count if count > 0 else (total_imgs + submitted_in_db)
-                total_completed = min(submitted_in_db, target_count)
-                pct = (total_completed / target_count * 100) if target_count > 0 else 0
+                if not active:
+                    return
+                aid = active["id"]
+                try:
+                    fresh = self.agent.refresh_assignment(aid, context)
+                    active = {**fresh, "_rework": rework}
+                    if check_rework:
+                        self.agent.sync_manifest_rework(aid)
+                except Exception:
+                    self.agent.ensure_context(context)
+                    stale = True
+                self.agent.ensure_context(context)
+                progress = self.agent.progress_for(aid, context.scope)
+                if progress is None:
+                    raise RuntimeError("Backend progress unavailable; upgrade/sign in and retry. Local annotations retained.")
+                workspace = self.agent.workspace_for(aid, context.scope, rework=rework)
+                items = self.agent.activity.items(context.scope, aid)
+                retained_paths = list(mapped_images(workspace, items))
+                active_items = [item for item in self.agent.journal.items(context.scope, aid, eligible_only=True)
+                                if item.get("queue") == ("rework" if rework else "original")]
+                paths = list(mapped_images(workspace, active_items))
+                total_imgs = len(paths)
+                total_jsons = sum(sidecar.is_file() for _, _, sidecar in paths)
+                retained_count = max(0, len(retained_paths) - total_imgs)
+                rework_items = [item for item in items if item["workflow"] in REWORK_WORKFLOWS] if rework else []
+                count = progress["assigned_current_count"]
+                status_text = active.get("status", "READY")
+                nas_path = active.get("workspace_path") or ""
+                submitted_in_db = progress["lifetime_submitted_count"]
+                target_count = count
+                total_completed = progress["submitted_ever_current_count"]
+                pct = total_completed / target_count * 100 if target_count else 0
+                review_mode = rework or self.agent.review.has_existing_labels(context.scope, aid)
 
                 def update_ui():
-                    if self.selected_assignment is not selected:
+                    if (self.selected_assignment is not selected or context.scope != self.agent.activity_scope
+                            or context.epoch != self.agent._session_epoch):
                         return
                     if self.agent.client.requires_login:
                         self._show_sign_in_required()
                     else:
                         self.central_auth_status_var.set(f"● Connected as '{username}' to {self.agent.server_url}")
-                        self.connection_pill_var.set(f"● Connected ({username})")
+                        self.connection_pill_var.set(f"● {'Data stale / retry refresh' if stale else 'Connected'} ({username})")
                         if hasattr(self, "conn_pill"):
                             self.conn_pill.configure(bg=self.C_SUCCESS_LIGHT, fg=self.C_SUCCESS_TEXT)
                         self.sidebar_user_lbl.configure(text=username)
                         self.sidebar_status_lbl.configure(text="● Online", fg="#22C55E")
 
                     # Sequential workflow counts
-                    self.wf_workspace_var.set(f"{total_imgs} images in local batch | {total_jsons} JSON files saved | {submitted_in_db} submitted to server")
-                    self.wf_annotate_count_var.set(f"{total_completed} / {target_count} images submitted ({pct:.0f}%)")
+                    self.wf_workspace_var.set(f"{total_imgs} active batch images | {total_jsons} JSON files saved | {retained_count} retained images | {submitted_in_db} lifetime submitted")
+                    notes = " · history incomplete" if progress["history_coverage"] == "partial" else ""
+                    notes += " · status conflict" if progress["status_inconsistent"] else ""
+                    notes += " · stale" if stale else ""
+                    self.wf_annotate_count_var.set(
+                        f"{count} assigned · {submitted_in_db} lifetime submitted · "
+                        f"{progress['original_remaining_count']} original remaining · {progress['rework_remaining_count']} corrections"
+                        f" · {active.get('completed_count', 'unknown')} current review-complete{notes}")
                     if hasattr(self, "wf_progress_bar"):
                         self.wf_progress_bar.configure(value=pct)
 
@@ -2772,15 +2791,15 @@ class AnnotationDesktopApp(tk.Tk):
                         review_mode=review_mode,
                     )
 
-                self.safe_after(0, update_ui)
+                self.session_after(context, update_ui)
             except SessionAuthenticationError:
-                self.safe_after(0, self._show_sign_in_required)
+                self.session_after(context, self._show_sign_in_required)
             except Exception as exc:
                 err_msg = str(exc)
-                self.safe_after(0, lambda msg=err_msg: self.central_auth_status_var.set(f"● Connection issue: {msg}"))
-                self.safe_after(0, lambda: self.connection_pill_var.set("● Offline / Reconnecting"))
+                self.session_after(context, lambda msg=err_msg: self.central_auth_status_var.set(f"● Connection issue: {msg}"))
+                self.session_after(context, lambda: self.connection_pill_var.set("● Offline / Reconnecting"))
                 if hasattr(self, "conn_pill"):
-                    self.safe_after(0, lambda: self.conn_pill.configure(bg=self.C_WARNING_LIGHT, fg=self.C_WARNING_TEXT))
+                    self.session_after(context, lambda: self.conn_pill.configure(bg=self.C_WARNING_LIGHT, fg=self.C_WARNING_TEXT))
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -2930,6 +2949,13 @@ class AnnotationDesktopApp(tk.Tk):
             self.current_workflow_step = 1
             return
 
+        authoritative = self.agent.progress_for(aid)
+        if not authoritative or authoritative["status_inconsistent"] or not authoritative["work_available"]:
+            self.hero_tag_var.set("PROGRESS NEEDS REVIEW" if not authoritative or authoritative.get("status_inconsistent") else "NO WORK AVAILABLE")
+            self.wf_next_desc_var.set("Local annotations are retained. Refresh assignment status; history and current work are separate.")
+            self.btn_main_action.configure(state="disabled")
+            return
+
         if status_text == "PREPARING":
             self.hero_tag_var.set("STAGING ON NAS")
             self.wf_next_title_var.set(f"Staging Batch Images on NAS ({count} Images)")
@@ -2969,7 +2995,8 @@ class AnnotationDesktopApp(tk.Tk):
                 self.wf_fetch_status_var.set(f"Rework required: {len(rework_items)} returned image(s) ready to download")
                 return
 
-            if submitted_in_db >= count and count > 0:
+            progress = self.agent.progress_for(aid) or {}
+            if progress.get("original_remaining_count") == 0 and progress.get("rework_remaining_count") == 0 and progress.get("history_coverage") == "complete":
                 # Entire assignment completed!
                 self.current_workflow_step = 4
                 self.step_labels[0].configure(text="✓ 1. Downloaded", fg="#15803D", bg="#DCFCE7")
@@ -2987,9 +3014,9 @@ class AnnotationDesktopApp(tk.Tk):
                 self.wf_fetch_status_var.set(f"All {count} images in this assignment are submitted.")
                 return
 
-            elif submitted_in_db > 0 and submitted_in_db < count:
+            elif progress.get("original_remaining_count", 0) > 0:
                 # Ready for Next Batch
-                rem_in_assign = count - submitted_in_db
+                rem_in_assign = progress.get("original_remaining_count", 0)
                 ag = self.__dict__.get("agent")
                 batch_limit = getattr(ag, "batch_size", 2000) or 2000
                 next_batch_size = min(batch_limit, rem_in_assign)
@@ -3001,10 +3028,10 @@ class AnnotationDesktopApp(tk.Tk):
                     self.action_card_outer.configure(highlightbackground=self.C_PRIMARY)
                 self.hero_tag_var.set("STEP 1 OF 4 — DOWNLOAD NEXT BATCH")
                 self.wf_next_title_var.set(f"Step 1: Download Next Batch ({next_batch_size} of {rem_in_assign} Remaining)")
-                self.wf_next_desc_var.set(f"You submitted {submitted_in_db} / {count} images. Download the next {next_batch_size} images to continue.")
+                self.wf_next_desc_var.set(f"{submitted_in_db} images submitted at least once. Download {next_batch_size} of {rem_in_assign} original images remaining.")
                 self.wf_next_action_btn_text.set(f"1. Download Next Batch ({next_batch_size})")
                 self.btn_main_action.configure(command=self.central_fetch, state="normal", bg=self.C_PRIMARY)
-                self.wf_fetch_status_var.set(f"Ready to download next {next_batch_size} images ({submitted_in_db}/{count} submitted)")
+                self.wf_fetch_status_var.set(f"Ready to download {next_batch_size} of {rem_in_assign} original images remaining")
                 return
 
             else:
@@ -3251,6 +3278,8 @@ class AnnotationDesktopApp(tk.Tk):
             messagebox.showwarning("No Assignment Selected", "Please select an assigned project or task above before downloading.")
             return
 
+        agent = self.agent
+        context = agent.operation_context()
         aid = active["id"]
         rework = bool(active.get("_rework"))
         if not self.selected_assignment:
@@ -3265,19 +3294,22 @@ class AnnotationDesktopApp(tk.Tk):
         def on_progress(done: int, total: int):
             pct = (done / total * 100) if total > 0 else 0
             def update_prog():
+                if context.scope != agent.activity_scope or context.epoch != agent._session_epoch:
+                    return
                 self.wf_fetch_status_var.set(f"Downloading: {done} / {total} images ({pct:.0f}%)...")
                 if hasattr(self, "wf_progress_bar"):
                     self.wf_progress_bar.configure(value=pct)
-            self.safe_after(0, update_prog)
+            self.session_after(context, update_prog)
 
         def run():
             try:
-                count = self.agent.fetch_batch(aid, progress_callback=on_progress, rework=rework)
+                count = agent.fetch_batch(aid, progress_callback=on_progress, rework=rework, context=context)
                 self.last_sync_success = False
-                self.safe_after(0, self.central_refresh_status)
+                self.session_after(context, self.central_refresh_status)
 
                 def on_done():
-                    if (self.agent.display_assignment_id, self.agent.display_rework) != (aid, rework):
+                    if (agent is not self.agent or context.scope != agent.activity_scope or context.epoch != agent._session_epoch
+                            or (agent.display_assignment_id, agent.display_rework) != (aid, rework)):
                         return
                     if count == 0:
                         messagebox.showinfo("Download Assignment", "This task has no images left to download.")
@@ -3289,20 +3321,32 @@ class AnnotationDesktopApp(tk.Tk):
                     if open_now:
                         self.central_launch_xany()
 
-                self.safe_after(0, on_done)
+                self.session_after(context, on_done)
             except Exception as exc:
                 err_msg = str(exc)
                 self.central_log(f"× Download failed: {err_msg}")
-                self.safe_after(0, lambda msg=err_msg: messagebox.showerror("Download Failed", msg))
+                self.session_after(context, lambda msg=err_msg: messagebox.showerror("Download Failed", msg))
             finally:
                 if hasattr(self, "btn_wf_fetch"):
-                    self.safe_after(0, lambda: self.btn_wf_fetch.configure(state="normal", text="1. Download Assigned Images"))
+                    self.session_after(context, lambda: self.btn_wf_fetch.configure(state="normal", text="1. Download Assigned Images"))
 
         threading.Thread(target=run, daemon=True).start()
 
     def central_launch_xany(self) -> None:
         if not self.agent:
             return
+        if self._xany_launch_in_progress or (
+            self._xany_process is not None and self._xany_process.poll() is None
+        ):
+            messagebox.showinfo("X-AnyLabeling", "X-AnyLabeling is already open.")
+            return
+        self._xany_launch_in_progress = True
+        try:
+            self._launch_xany()
+        finally:
+            self._xany_launch_in_progress = False
+
+    def _launch_xany(self) -> None:
         aid = (self.selected_assignment or {}).get("id") or self.agent.display_assignment_id
         rework = self.agent.display_rework
         curr_dir = self.agent.workspace_for(aid, rework=rework)
@@ -3316,6 +3360,10 @@ class AnnotationDesktopApp(tk.Tk):
             messagebox.showerror("Launch Failed", f"Could not start the configured editor: {exc}\nRun: python -m annotator_agent.doctor")
             return
         if proc:
+            editor_agent = self.agent
+            editor_scope = getattr(editor_agent, "activity_scope", None)
+            editor_epoch = getattr(editor_agent, "_session_epoch", None)
+            self._xany_process = proc
             self.central_log(f"X-AnyLabeling running (PID: {proc.pid}).")
 
             def wait_for_exit(p):
@@ -3323,7 +3371,11 @@ class AnnotationDesktopApp(tk.Tk):
                     exit_code = p.wait()
                 except Exception:
                     exit_code = None
-                self.safe_after(0, self._on_xanylabeling_closed, aid, rework, exit_code)
+                def closed():
+                    if (editor_agent is self.agent and getattr(editor_agent, "activity_scope", None) == editor_scope
+                            and getattr(editor_agent, "_session_epoch", None) == editor_epoch):
+                        self._on_xanylabeling_closed(aid, rework, exit_code)
+                self.safe_after(0, closed)
 
             threading.Thread(target=wait_for_exit, args=(proc,), daemon=True).start()
         else:
@@ -3372,7 +3424,8 @@ class AnnotationDesktopApp(tk.Tk):
             return
         self._review_handoff_running = True
         self.btn_checked_submit.configure(state="disabled")
-        scope = agent.activity_scope
+        context = agent.operation_context()
+        scope = context.scope
 
         def finish():
             self._review_handoff_running = False
@@ -3425,11 +3478,11 @@ class AnnotationDesktopApp(tk.Tk):
 
         def submit():
             try:
-                manifest = agent.client.get_assignment_manifest(assignment_id)
+                manifest = agent.client.get_assignment_manifest(assignment_id, session=context.session)
                 if scope != agent.activity_scope:
                     self.safe_after(0, finish)
                     return
-                report = agent.sync_annotations(assignment_id, manifest["lease_generation"], checked_only=True, rework=rework)
+                report = agent.sync_annotations(assignment_id, manifest["lease_generation"], checked_only=True, rework=rework, context=context)
                 if report["batch_completed"] and report["submitted_now"]:
                     try:
                         agent.client.submit_completion(assignment_id)
@@ -3440,6 +3493,8 @@ class AnnotationDesktopApp(tk.Tk):
                 self.safe_after(0, failed, str(exc))
 
         def show_result(report):
+            if scope != agent.activity_scope or context.epoch != agent._session_epoch:
+                return
             finish()
             self.central_refresh_status()
             self.refresh_assignments()
@@ -3738,6 +3793,8 @@ class AnnotationDesktopApp(tk.Tk):
         background_reason: str = "Background / Negative sample (no target objects)",
         is_full_batch: bool = False,
     ) -> None:
+        agent = self.agent
+        context = agent.operation_context()
         if hasattr(self, "btn_wf_sync"):
             self.btn_wf_sync.configure(state="disabled", text="Submitting...")
         if hasattr(self, "btn_secondary_action"):
@@ -3749,16 +3806,18 @@ class AnnotationDesktopApp(tk.Tk):
 
         def run():
             try:
-                res = self.agent.sync_annotations(
+                res = agent.sync_annotations(
+                    context=context,
                     assignment_id=aid,
                     ownership_generation=lease_gen,
                     declare_remaining_as_background=declare_remaining_as_background,
                     background_reason=background_reason,
                 )
+                agent.ensure_context(context)
                 submitted = res.get("submitted", 0)
                 background = res.get("background", 0)
                 errors = res.get("errors", 0)
-                batch_completed = res.get("batch_completed", False) or is_full_batch or declare_remaining_as_background
+                batch_completed = res.get("batch_completed", False)
 
                 if errors == 0:
                     self.last_sync_success = True
@@ -3772,43 +3831,43 @@ class AnnotationDesktopApp(tk.Tk):
                             except Exception as e:
                                 logger.warning(f"Could not submit completion notification: {e}")
 
-                        self.safe_after(0, self.central_refresh_status)
-                        self.safe_after(0, self.refresh_assignments)
+                        self.session_after(context, self.central_refresh_status)
+                        self.session_after(context, self.refresh_assignments)
 
-                        self.safe_after(
-                            0,
+                        self.session_after(
+                            context,
                             lambda: messagebox.showinfo(
                                 "Batch Completed Successfully",
                                 f"Batch Finished & Verified!\n\n"
                                 f"• Object Annotations Uploaded: {submitted}\n"
                                 f"• Background Images Declared: {background}\n"
                                 f"• Total Batch Completed: {submitted + background}\n\n"
-                                f"Your work is safely recorded on the Central Server and synced to NAS.\n"
-                                f"Your local workspace is cleaned and ready for the next batch!\n\n"
+                                f"Exact revisions are recorded on the server. NAS upload is tracked separately.\n"
+                                f"Local annotations and backups are retained.\n\n"
                                 f"Live Web Dashboard: {self._get_dashboard_url()}",
                             ),
                         )
                     else:
                         # Partial progress saved
-                        self.safe_after(0, self.central_refresh_status)
-                        self.safe_after(0, self.refresh_assignments)
+                        self.session_after(context, self.central_refresh_status)
+                        self.session_after(context, self.refresh_assignments)
 
-                        self.safe_after(
-                            0,
+                        self.session_after(
+                            context,
                             lambda: messagebox.showinfo(
                                 "Progress Saved",
                                 f"Partial Progress Saved!\n\n"
                                 f"• Uploaded & Verified: {submitted} annotation(s)\n\n"
-                                f"Your work is safely saved on the Central Server and synced to NAS.\n"
+                                f"Exact revisions are recorded on the server. Local files are retained.\n"
                                 f"The remaining unannotated images stay on your computer so you can continue labeling.\n\n"
                                 f"Live Web Dashboard: {self._get_dashboard_url()}",
                             ),
                         )
                 else:
                     self.central_log(f"[!] Submission finished with {errors} error(s). {submitted} succeeded.")
-                    self.safe_after(0, self.central_refresh_status)
-                    self.safe_after(
-                        0,
+                    self.session_after(context, self.central_refresh_status)
+                    self.session_after(
+                        context,
                         lambda: messagebox.showwarning(
                             "Submission Completed with Warnings",
                             f"Submitted {submitted} annotation(s), but encountered {errors} error(s).\n\n"
@@ -3820,66 +3879,23 @@ class AnnotationDesktopApp(tk.Tk):
                 logger.exception("Sync failed")
                 err_msg = str(exc)
                 self.central_log(f"× Submission failed: {err_msg}")
-                self.safe_after(0, lambda msg=err_msg: messagebox.showerror("Submission Failed", msg))
+                self.session_after(context, lambda msg=err_msg: messagebox.showerror("Submission Failed", msg))
             finally:
                 if hasattr(self, "btn_wf_sync"):
-                    self.safe_after(0, lambda: self.btn_wf_sync.configure(state="normal", text="3. Submit Work to Server"))
+                    self.session_after(context, lambda: self.btn_wf_sync.configure(state="normal", text="3. Submit Work to Server"))
                 if hasattr(self, "btn_secondary_action"):
-                    self.safe_after(0, lambda: self.btn_secondary_action.configure(state="normal", text="Submit Work Now"))
+                    self.session_after(context, lambda: self.btn_secondary_action.configure(state="normal", text="Submit Work Now"))
                 if hasattr(self, "btn_main_action"):
-                    self.safe_after(0, self.central_refresh_status)
+                    self.session_after(context, self.central_refresh_status)
 
         threading.Thread(target=run, daemon=True).start()
 
     def central_reset_local_cache(self) -> None:
-        if not self.agent:
-            return
-        active = self.selected_assignment or (self.agent.get_active_assignment() if self.agent else None)
-        aid = active["id"] if active else None
-        alloc_count = active.get("allocated_count", active.get("requested_count", 0)) if active else 0
-
-        confirmed = messagebox.askyesno(
-            "Reset Local Downloads & Cache",
-            "This will delete all locally downloaded images on this computer and clear the local download database cache.\n\n"
-            f"You will be able to download the entire assignment fresh from image #1 (0 / {alloc_count}).\n\n"
-            "Do you want to continue?",
-        )
-        if not confirmed:
-            return
-
-        count = self.agent.clean_workspace(aid, rework=bool((active or {}).get("_rework")))
-        self.last_sync_success = False
-        if hasattr(self, "wf_progress_bar"):
-            self.wf_progress_bar.configure(value=0)
-        self.wf_fetch_status_var.set("Ready to download from scratch (0 downloaded).")
-        self.central_log(f"Local cache reset. Removed {count} local files and cleared download records for assignment #{aid if aid else 'all'}.")
-        self.central_refresh_status()
-        self.refresh_assignments()
-        messagebox.showinfo("Cache Reset", "Local cache and downloaded images cleared! Click 'Download Assigned Images' to download from the beginning.")
+        messagebox.showinfo("Local data retained", "Cache reset is disabled while revision retention is enabled. Existing annotations, backups and queued operations are preserved.")
 
     def central_clean(self) -> None:
-        if not self.agent:
-            return
-        active = self.selected_assignment or (self.agent.get_active_assignment() if self.agent else None)
-        aid = active["id"] if active else None
+        messagebox.showinfo("Local data retained", "Workspace cleanup is disabled. Exact revisions and unsent edits are retained.")
 
-        confirmed = messagebox.askyesno(
-            "Clean Workspace",
-            "Are you sure you want to clean completed images from your computer?\n\nMake sure you have clicked 'Submit Work to Server' first so your annotations are safely saved on the server!",
-        )
-        if not confirmed:
-            return
-
-        count = self.agent.clean_workspace(aid, rework=bool((active or {}).get("_rework")))
-        self.last_sync_success = False
-        self.central_log(f"Workspace cleaned. Removed {count} local files and reset cache.")
-        self.central_refresh_status()
-        self.refresh_assignments()
-        messagebox.showinfo("Workspace Cleaned", "Local workspace cleared successfully! You can now select your next assignment.")
-
-    # -------------------------------------------------------------------------
-    # STANDALONE LEGACY SINGLE-PC POC COMPATIBILITY
-    # -------------------------------------------------------------------------
     def download_images(self) -> None:
         self.central_fetch()
 

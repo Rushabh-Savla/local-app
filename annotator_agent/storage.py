@@ -153,6 +153,15 @@ class SsdArchiveStore:
     def _init_tables(self) -> None:
         with closing(self._connect()) as conn, conn:
             conn.executescript("""
+                CREATE TABLE IF NOT EXISTS ssd_pair_revisions (
+                    scope TEXT NOT NULL, assignment_id INTEGER NOT NULL, image_id INTEGER NOT NULL,
+                    revision_hash TEXT NOT NULL, image_path TEXT NOT NULL, json_path TEXT NOT NULL,
+                    PRIMARY KEY(scope, assignment_id, image_id, revision_hash)
+                );
+                CREATE TABLE IF NOT EXISTS ssd_pair_metadata_history (
+                    scope TEXT, assignment_id INTEGER, image_id INTEGER, revision_hash TEXT,
+                    record TEXT NOT NULL, PRIMARY KEY(scope, assignment_id, image_id, revision_hash)
+                );
                 CREATE TABLE IF NOT EXISTS ssd_drafts (
                     scope TEXT NOT NULL,
                     assignment_id INTEGER NOT NULL,
@@ -186,15 +195,23 @@ class SsdArchiveStore:
 
     def cleanup_incomplete_writes(self, archive_dir: Path) -> int:
         """Remove any leftover .tmp files from interrupted writes after power loss."""
-        removed = 0
-        if not archive_dir.exists():
-            return 0
-        for tmp in archive_dir.rglob("*.tmp"):
-            if tmp.is_file():
-                with suppress(OSError):
-                    tmp.unlink()
-                    removed += 1
-        return removed
+        # Another process may still be publishing these files. Never clean by suffix.
+        return 0
+
+    def capture_source(self, scope, assignment_id, image_id, source):
+        from annotator_agent.local_cache import LocalAgentCache
+        from annotator_agent.revisions import RevisionJournal
+        if not hasattr(self, "_revision_journal"):
+            self._revision_journal = RevisionJournal(LocalAgentCache(self.db_path))
+        self._revision_journal.capture_source(scope, assignment_id, image_id, source)
+
+    @staticmethod
+    def _retain_pair_metadata(conn, scope, assignment_id, image_id):
+        row = conn.execute("SELECT * FROM ssd_passed_pairs WHERE scope=? AND assignment_id=? AND image_id=?",
+                           (scope, int(assignment_id), int(image_id))).fetchone()
+        if row:
+            conn.execute("INSERT OR IGNORE INTO ssd_pair_metadata_history VALUES (?,?,?,?,?)",
+                         (scope, int(assignment_id), int(image_id), row["revision_hash"], json.dumps(dict(row))))
 
     def save_draft(
         self,
@@ -217,10 +234,14 @@ class SsdArchiveStore:
         payload_bytes = json.dumps(payload_dict, ensure_ascii=False, indent=2).encode("utf-8")
         rev_hash = hashlib.sha256(payload_bytes).hexdigest()
 
+        if draft_path.is_file():
+            previous = draft_path.read_bytes()
+            atomic_write_bytes_fsync(arch / "retained" / (hashlib.sha256(previous).hexdigest() + ".json"), previous)
         atomic_write_bytes_fsync(draft_path, payload_bytes)
         now_iso = datetime.now(timezone.utc).isoformat()
 
         with closing(self._connect()) as conn, conn:
+            self._retain_pair_metadata(conn, scope, assignment_id, image_id)
             conn.execute(
                 """
                 INSERT OR REPLACE INTO ssd_drafts
@@ -252,9 +273,6 @@ class SsdArchiveStore:
     ) -> Tuple[Path, Path, str]:
         """Atomically stage, fsync, and publish original image + Passed JSON to SSD."""
         arch = self.archive_dir(scope, assignment_id, rework=rework)
-        dst_image = arch / "passed" / relative_path
-        dst_json = arch / "passed" / Path(relative_path).with_suffix(".json")
-
         img_bytes = src_image.read_bytes()
         img_checksum = hashlib.sha256(img_bytes).hexdigest()
 
@@ -265,13 +283,21 @@ class SsdArchiveStore:
         passed_dict["imageChecksum"] = img_checksum
         json_bytes = json.dumps(passed_dict, ensure_ascii=False, indent=2).encode("utf-8")
         rev_hash = hashlib.sha256(json_bytes).hexdigest()
+        dst_image = arch / "image_blobs" / (img_checksum + src_image.suffix.lower())
+        dst_json = arch / "revisions" / str(int(image_id)) / (rev_hash + ".json")
 
         # Stage and fsync both files before recording commit
+        if dst_json.is_file():
+            previous = dst_json.read_bytes()
+            atomic_write_bytes_fsync(arch / "retained" / (hashlib.sha256(previous).hexdigest() + ".json"), previous)
         atomic_write_bytes_fsync(dst_image, img_bytes)
         atomic_write_bytes_fsync(dst_json, json_bytes)
 
         now_iso = datetime.now(timezone.utc).isoformat()
         with closing(self._connect()) as conn, conn:
+            self._retain_pair_metadata(conn, scope, assignment_id, image_id)
+            conn.execute("INSERT OR IGNORE INTO ssd_pair_revisions VALUES (?,?,?,?,?,?)",
+                         (scope, int(assignment_id), int(image_id), rev_hash, str(dst_image), str(dst_json)))
             conn.execute(
                 """
                 INSERT INTO ssd_passed_pairs
@@ -283,7 +309,8 @@ class SsdArchiveStore:
                     json_path=excluded.json_path,
                     image_checksum=excluded.image_checksum,
                     revision_hash=excluded.revision_hash,
-                    committed_at=excluded.committed_at
+                    committed_at=excluded.committed_at,
+                    submitted_revision_hash=NULL, submitted_at=NULL
                 """,
                 (
                     scope,
@@ -310,19 +337,14 @@ class SsdArchiveStore:
         image_id: int,
         revision_hash: str,
     ) -> None:
+        # Acknowledge only this immutable revision. Never unlink archive files:
+        # editor processes can publish a newer revision at the same legacy path.
         with closing(self._connect()) as conn, conn:
-            row = conn.execute(
-                "SELECT image_path, json_path FROM ssd_passed_pairs WHERE scope=? AND assignment_id=? AND image_id=?",
-                (scope, int(assignment_id), int(image_id)),
-            ).fetchone()
-            if row:
-                for p in (Path(row["image_path"]), Path(row["json_path"])):
-                    with suppress(OSError):
-                        p.unlink(missing_ok=True)
-            conn.execute(
-                "DELETE FROM ssd_passed_pairs WHERE scope=? AND assignment_id=? AND image_id=?",
-                (scope, int(assignment_id), int(image_id)),
-            )
+            conn.execute("""
+                UPDATE ssd_passed_pairs SET submitted_revision_hash=?, submitted_at=?
+                WHERE scope=? AND assignment_id=? AND image_id=? AND revision_hash=?
+            """, (revision_hash, datetime.now(timezone.utc).isoformat(), scope,
+                  int(assignment_id), int(image_id), revision_hash))
 
     def get_passed_pairs(self, scope: str, assignment_id: int) -> Dict[int, sqlite3.Row]:
         with closing(self._connect()) as conn:
